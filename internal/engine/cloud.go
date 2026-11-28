@@ -258,12 +258,18 @@ func planCloud(pc *PlanContext, cv *cloudView, id model.Identity, acct *ad.User)
 		p.Summary = append(p.Summary, "Remove from Entra group "+cv.label(g))
 	}
 	if removeAll {
-		for _, h := range pc.Holds[id.ID] { // a held cloud group is kept by remove-all too
-			if h.Kind == model.HoldCloudGroup && h.Active(pc.now()) && !keep[strings.ToLower(h.Key)] && held(strings.ToLower(h.Key)) {
-				keepIDs = append(keepIDs, strings.ToLower(h.Key))
-				keep[strings.ToLower(h.Key)] = true
+		// Every held cloud group goes on the keep list, member or not: the snapshot may be stale, and the executor
+		// refuses a remove-all that does not keep a held group.
+		for _, h := range pc.Holds[id.ID] {
+			g := strings.ToLower(strings.TrimSpace(h.Key))
+			if h.Kind != model.HoldCloudGroup || !h.Active(pc.now()) || keep[g] {
+				continue
+			}
+			keepIDs = append(keepIDs, g)
+			keep[g] = true
+			if held(g) {
 				pc.OnHold++
-				pc.suppress(h.ID, "would remove from Entra group "+cv.label(strings.ToLower(h.Key))+" (remove from all groups)")
+				pc.suppress(h.ID, "would remove from Entra group "+cv.label(g)+" (remove from all groups)")
 			}
 		}
 		sort.Strings(keepIDs)

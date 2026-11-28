@@ -70,6 +70,7 @@ func TestStoreSuite(t *testing.T) {
 			t.Run("changes", func(t *testing.T) { testChanges(t, s) })
 			t.Run("audit", func(t *testing.T) { testAudit(t, s) })
 			t.Run("undo_holds", func(t *testing.T) { testUndoHolds(t, s) })
+			t.Run("finish_change_state", func(t *testing.T) { testFinishChangeState(t, s) })
 			t.Run("retention", func(t *testing.T) { testRetention(t, s) })
 			t.Run("identity_history", func(t *testing.T) { testIdentityHistory(t, s) })
 			t.Run("tables", func(t *testing.T) { testTables(t, s) })

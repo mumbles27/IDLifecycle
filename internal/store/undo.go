@@ -24,24 +24,51 @@ func (s *Store) SetChangeUndoneBy(ctx context.Context, changeID, undoID string) 
 }
 
 func (s *Store) upsertChangeUndo(ctx context.Context, changeID string, fn func(state, undoneBy *string)) error {
-	return s.tx(ctx, func(tx *sql.Tx) error {
-		var state, by string
-		found := true
-		err := tx.QueryRowContext(ctx, s.rebind(`SELECT applied_state, undone_by FROM change_undo WHERE change_id = ?`), changeID).Scan(&state, &by)
-		if errors.Is(err, sql.ErrNoRows) {
-			found = false
-		} else if err != nil {
-			return err
-		}
-		fn(&state, &by)
-		if found {
-			_, err = tx.ExecContext(ctx, s.rebind(`UPDATE change_undo SET applied_state = ?, undone_by = ?, updated_at = ? WHERE change_id = ?`),
-				state, by, ts(time.Now()), changeID)
-			return err
-		}
-		_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO change_undo (change_id, applied_state, undone_by, updated_at) VALUES (?, ?, ?, ?)`),
-			changeID, state, by, ts(time.Now()))
+	return s.tx(ctx, func(tx *sql.Tx) error { return s.upsertChangeUndoTx(ctx, tx, changeID, fn) })
+}
+
+func (s *Store) upsertChangeUndoTx(ctx context.Context, tx *sql.Tx, changeID string, fn func(state, undoneBy *string)) error {
+	var state, by string
+	found := true
+	err := tx.QueryRowContext(ctx, s.rebind(`SELECT applied_state, undone_by FROM change_undo WHERE change_id = ?`), changeID).Scan(&state, &by)
+	if errors.Is(err, sql.ErrNoRows) {
+		found = false
+	} else if err != nil {
 		return err
+	}
+	fn(&state, &by)
+	if found {
+		_, err = tx.ExecContext(ctx, s.rebind(`UPDATE change_undo SET applied_state = ?, undone_by = ?, updated_at = ? WHERE change_id = ?`),
+			state, by, ts(time.Now()), changeID)
+		return err
+	}
+	_, err = tx.ExecContext(ctx, s.rebind(`INSERT INTO change_undo (change_id, applied_state, undone_by, updated_at) VALUES (?, ?, ?, ?)`),
+		changeID, state, by, ts(time.Now()))
+	return err
+}
+
+// FinishChangeState records the terminal result of an applying change together with the state it found (st nil = no
+// state to record), in one transaction: a change never ends failed or applied without the record its undo needs.
+func (s *Store) FinishChangeState(ctx context.Context, id, status, errMsg string, st *model.AppliedState) error {
+	applied := ""
+	if status == model.StatusApplied {
+		applied = ts(time.Now())
+	}
+	return s.tx(ctx, func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, s.rebind(`UPDATE changes SET status = ?, error = ?, applied_at = ? WHERE id = ? AND status = ?`),
+			status, errMsg, applied, id, model.StatusApplying)
+		if err != nil {
+			return err
+		}
+		if n, err := res.RowsAffected(); err != nil {
+			return err
+		} else if n == 0 {
+			return ErrConflict
+		}
+		if st == nil {
+			return nil
+		}
+		return s.upsertChangeUndoTx(ctx, tx, id, func(state *string, _ *string) { *state = toJSON(*st) })
 	})
 }
 

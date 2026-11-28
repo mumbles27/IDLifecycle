@@ -107,13 +107,66 @@ func TestExecutorRechecksHoldsBeforeApplying(t *testing.T) {
 	e.must(err)
 	eq(t, "applied once released", e.user("E1").Attrs["title"], "Lead")
 
-	// A held change that wrote nothing can be rejected from failed.
-	if _, err := e.eng.Reject(e.ctx, dis.ID, "alice", ""); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("a note is still required: %v", err)
+	// A failed disable is never rejected: only update and cloud changes record what a failed attempt wrote.
+	if _, err := e.eng.Reject(e.ctx, dis.ID, "alice", "Bob stays, HR is wrong"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("reject of a failed disable: %v", err)
 	}
-	got, err = e.eng.Reject(e.ctx, dis.ID, "alice", "Bob stays, HR is wrong")
+}
+
+// A leaver with a cloud_group hold on a group they are no longer in (an undone add) still loses every other
+// membership: the planner keeps the held group, and the executor accepts the plan.
+func TestRemoveAllKeepsHeldCloudGroupsTheUserIsNotIn(t *testing.T) {
+	e := newEnv(t)
+	f := e.withCloud()
+	e.grantRole("r-mkt", ref(cgSales))
+	e.tweak(func(s *model.Settings) {
+		s.Lifecycle = model.LifecycleGroups{ActiveAdd: []string{ref(cgAll)}, DisabledRemove: model.DisabledRemoveAllExcept}
+	})
+	e.provision()
+	e.entraSync(f)
+	e.run()
+	var jane model.Change
+	for _, c := range e.changes(model.StatusPending, model.ChangeCloudGroups) {
+		if c.ExternalID == "E1" {
+			jane = c
+		}
+	}
+	e.approveAll(model.ChangeCloudGroups)
+	eq(t, "in both", cloudMembers(f, "user-e1"), "All Staff,Sales Team")
+	e.undoItems(jane.ID, []string{itemCloudAdd + cgSales}, true) // the default hold: don't add or remove Sales Team
+	eq(t, "out of Sales Team", cloudMembers(f, "user-e1"), "All Staff")
+
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "T", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
+	e.run()
+	c := e.oneCloud(model.StatusPending)
+	if !c.Payload.CloudRemoveAll || !strings.Contains(strings.Join(c.Payload.CloudKeep, ","), cgSales) {
+		t.Fatalf("the held group is on the keep list: %+v", c.Payload)
+	}
+	e.approveAll(model.ChangeCloudGroups)
+	got, err := e.st.GetChange(e.ctx, c.ID)
 	e.must(err)
-	eq(t, "rejected", got.Status, model.StatusRejected)
+	eq(t, "applied, not refused by the hold check", got.Status, model.StatusApplied)
+	eq(t, "every other membership removed", cloudMembers(f, "user-e1"), "")
+}
+
+// A create for a person with attribute and group holds (from an earlier account) leaves those out, so the executor
+// does not refuse it.
+func TestCreateLeavesHeldAttributesAndGroupsOut(t *testing.T) {
+	e := newEnv(t)
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "A", ""))
+	e.run()
+	e.pin("E1", model.HoldAttribute, "title")
+	e.pin("E1", model.HoldGroup, gMkt)
+	e.run()
+	c := e.onePending(model.ChangeCreate)
+	if _, ok := c.Payload.Attributes["title"]; ok || strings.Contains(strings.Join(c.Payload.Groups, "|"), gMkt) {
+		t.Fatalf("held items left out of the create: %+v", c.Payload)
+	}
+	eq(t, "created", e.approveAll(model.ChangeCreate), 1)
+	u := e.user("E1")
+	eq(t, "no title", u.Attrs["title"], "")
+	eq(t, "not in the held group", hasGroup(u, gMkt), false)
+	eq(t, "other groups as usual", hasGroup(u, gAll), true)
 }
 
 func TestHeldChange(t *testing.T) {
