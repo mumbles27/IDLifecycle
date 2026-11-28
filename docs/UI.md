@@ -40,9 +40,32 @@ Dependency-free SPA (hand-written ES modules, no build step) in `internal/web/st
 
 Mutating controls carry `data-mutating`; they are not rendered for roles that cannot use them.
 
+## Appearance (mode and palette)
+
+The palette button in the top bar (and on the sign-in page) opens `appearance.js`: **Light / Dark / System** and six
+colour palettes. The choice is personal and stays in this browser (`localStorage` keys `idl.theme`, `idl.palette`), so it
+needs no role and nothing on the server. *System* follows the operating system and changes with it.
+
+`theme.js` sets `data-theme` (`light` or `dark`, already resolved) and `data-palette` on `<html>`; `theme-boot.js`, a
+classic script in `<head>`, does the same before the first paint so a dark page never flashes white. The colours are
+tokens at the top of `app.css`:
+
+* A palette block sets the neutrals and the accent, for both themes.
+* The status tokens (`--danger`, `--warn-*`, `--ok-*`, `--err-*`, `--info-*`, `--special-*`, `--dry-*`, `--live-*`) belong to
+  no palette, so DRY RUN, LIVE and warnings look the same everywhere. No palette has a red or amber accent for the same
+  reason.
+* The branding folder's accent colours the **Default** palette. `theme.js` keeps it as given when it is readable, adjusts
+  it when it is not (a dark brand colour in dark mode, for example), and picks the text colour that goes on it. A user who
+  picks another palette replaces the brand accent in their own browser.
+
+Rules below the tokens use `var(--token)`, never a colour value. `theme_test.go` enforces that, checks every palette in
+both themes against WCAG AA, and checks that `theme.js` and `app.css` list the same palettes. To add a palette: a block
+for each theme in `app.css` and an entry in `PALETTES`.
+
 ## Source layout
 
 `app.js` (shell, router, status banner) · `brand.js` (product name, logo and accent from `/branding/brand.json`) ·
+`theme.js`, `theme-boot.js`, `appearance.js` (mode and palette, see above) · `icons.js` (line icons of the shell) ·
 `branding/` (default `logo.svg`, `favicon.ico`) · `api.js` (fetch + CSRF + 401 handling) · `ui.js` (`h()` DOM helper,
 modals, toasts, tables, form helpers) · `components.js` (mapping fields, sample-record picker, template preview) · `group-picker.js` (live group search combobox: AD, or Entra ID / Microsoft 365 with kind badges, greyed-out groups that cannot be managed, `entra:<id>` chips resolved by `/api/cloud/groups/resolve`)
 · `undo.js` (the undo request and approve dialogs) · `views/*.js` (one per route).
@@ -54,6 +77,7 @@ modals, toasts, tables, form helpers) · `components.js` (mapping fields, sample
   Serve it same-origin at `/selftest/selftest.html?user=&pass=` (optional `csvpath=`, `report=<url>`). The test
   server needs at least one `pending` change (or a source that yields one after "Run sync").
 * `internal/web/testdata/mock/` - in-memory mock of the API (`mock-api.js`) plus `mock.html?autologin=admin#/route`
-  and `mock-selftest.html?user=admin&pass=admin-pass` for developing the UI without the backend. Serve `static/`
+  and `mock-selftest.html?user=admin&pass=admin-pass` for developing the UI without the backend; add `&theme=dark&palette=teal`
+  to open with a given look. Serve `static/`
   at `/`, `testdata/selftest` at `/selftest/` and `testdata/mock` at `/mock/`; `go run ./cmd/idl-mockui` does exactly
   that on `127.0.0.1:8099` and prints both URLs. See [TESTING.md](TESTING.md#5-the-web-console-without-a-server).

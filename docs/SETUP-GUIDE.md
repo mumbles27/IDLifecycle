@@ -326,6 +326,8 @@ To show your company's name, logo and colour instead of IDLifecycle's, copy any 
 
 The web console shows the change within a minute; the tray icon the next time it starts. A file that is invalid or larger than 1 MiB is ignored, and so is the whole folder if anyone other than administrators can change it.
 
+Your accent colour becomes the console's Default palette. People can still pick Light, Dark or System mode and another palette for themselves with the palette button in the top bar; that choice is saved in their own browser.
+
 ### 5.17 Microsoft 365, Entra ID and Exchange Online groups (optional)
 
 Set this up if role rules or lifecycle groups should also add people to cloud groups. Groups synced from AD, including on-prem Exchange distribution groups, need none of this: pick them under **Active Directory** as before.

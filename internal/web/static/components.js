@@ -114,7 +114,7 @@ export function invalidateSourceCache() {
  */
 export function sampleRecordPicker({ onChange } = {}) {
   const area = h('textarea', {
-    rows: '7',
+    rows: '8',
     class: 'mono',
     spellcheck: 'false',
     'data-test': 'sample-json',
@@ -404,7 +404,7 @@ export function ouPicker({ title = 'Choose an OU', current = '', note = '', rule
       submitLabel: 'Use this OU',
       content: [
         note ? h('p', null, note) : null,
-        h('div', { class: 'row-gap' }, filterInput, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Re-read from AD')),
+        h('div', { class: 'row-gap ou-tools' }, filterInput, h('button', { type: 'button', class: 'btn btn-sm', onclick: () => load(true) }, 'Re-read from AD')),
         listEl,
         field('OU (distinguished name)', dnInput),
         ruleBox,

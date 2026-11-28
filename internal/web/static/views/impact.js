@@ -244,7 +244,7 @@ export function impactPanel({ proposal = {}, onlyChanged = true } = {}) {
   }
 
   const search = debounce(() => { state.offset = 0; load(); }, 300);
-  const controls = h('div', { class: 'impact-controls', role: 'search' },
+  const controls = h('div', { class: hasProposal ? 'impact-controls' : 'impact-controls impact-controls-plain', role: 'search' },
     field('Search people', inputText(state, 'q', {
       id: uid('impact-q'), type: 'search', placeholder: 'Name, employee ID or AD account', 'data-test': 'impact-search', oninput: search,
     })),
