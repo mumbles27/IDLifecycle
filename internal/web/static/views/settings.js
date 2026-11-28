@@ -765,7 +765,9 @@ export async function render(root, ctx) {
       h('p', { class: 'help', 'data-test': 'set-lifecycle-link' }, 'Which groups a disabled account loses or keeps, and the groups every active account gets, are set on ', h('a', { href: '#/lifecycle' }, 'Lifecycle groups'), '.'));
 
     // ---- naming
-    const nPreview = previewPanel({
+    // Template previews call an admin-only endpoint (and fetch sample records); others read the templates only.
+    const preview = (opts) => (isAdmin ? previewPanel(opts) : { el: null, run: () => {} });
+    const nPreview = preview({
       title: 'Naming preview',
       getTemplates: () => [
         { label: 'sAMAccountName', template: naming.sam_template },
@@ -778,7 +780,7 @@ export async function render(root, ctx) {
     if (!naming.conflict_mode) {
       naming.conflict_mode = 'manual';
     }
-    const sufPreview = previewPanel({
+    const sufPreview = preview({
       title: 'Suffix preview',
       getTemplates: () => [{ label: 'Suffix', template: naming.conflict_suffix_template }],
     });
@@ -828,7 +830,7 @@ export async function render(root, ctx) {
     if (!newUser.password_mode) {
       newUser.password_mode = 'random';
     }
-    const pwPreview = previewPanel({
+    const pwPreview = preview({
       title: 'Initial password preview (sample record only)',
       getTemplates: () => [{ label: 'Initial password', template: newUser.password_template, kind: 'password' }],
     });

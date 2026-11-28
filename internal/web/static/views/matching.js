@@ -177,7 +177,9 @@ export async function render(root, ctx) {
     const unc = (Array.isArray(rep.uncorrelated) ? rep.uncorrelated : []).filter((a) => a.object_guid !== hideGuid);
     const verify = Array.isArray(rep.verify) ? rep.verify : [];
     const needsName = Array.isArray(rep.needs_name) ? rep.needs_name : [];
-    const head = rep.generated_at
+    // Before the first sync the server sends Go's zero time (0001-01-01), not an empty value.
+    const written = Boolean(rep.generated_at) && new Date(rep.generated_at).getFullYear() > 1;
+    const head = written
       ? h('p', { class: 'help' }, `From the sync ${relTime(rep.generated_at) || fmtTime(rep.generated_at)}`, rep.run_id ? [' (', h('a', { href: `#/runs/${encodeURIComponent(rep.run_id)}` }, 'run'), ')'] : null,
         `. ${Number(rep.unmatched_people) || 0} person(s) had no account and no match.`)
       : h('p', { class: 'muted' }, 'No sync has written a report yet.');
@@ -217,7 +219,7 @@ export async function render(root, ctx) {
               return cell;
             },
           },
-        ], unc, { caption: 'Uncorrelated AD accounts', wrapClass: 'unc-table', empty: rep.generated_at ? 'Every account matches a person (or is ignored).' : 'Run a sync with matching on to fill this list.' }))));
+        ], unc, { caption: 'Uncorrelated AD accounts', wrapClass: 'unc-table', empty: written ? 'Every account matches a person (or is ignored).' : 'Run a sync with matching on to fill this list.' }))));
   }
 
   await Promise.all([loadSettings(), loadReport()]);

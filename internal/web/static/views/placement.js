@@ -114,7 +114,7 @@ export async function render(root, ctx) {
 
     const drawRules = () => {
       if (pl.rules.length === 0) {
-        replaceContent(rulesEl, h('p', { class: 'muted' }, 'No rules yet. Add one below, import a CSV, or map the departments listed further down.'));
+        replaceContent(rulesEl, h('p', { class: 'muted' }, isAdmin ? 'No rules yet. Add one below, import a CSV, or map the departments listed further down.' : 'No rules yet.'));
         return;
       }
       replaceContent(rulesEl, h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
@@ -155,7 +155,7 @@ export async function render(root, ctx) {
       }
       const unmapped = vals.filter((v) => !v.ou).length;
       replaceContent(valuesEl,
-        h('p', { class: 'help' }, `${vals.length} value(s) among the active people; ${unmapped} without an OU. Values are compared without regard to case. Map adds a rule - save to keep it.`),
+        h('p', { class: 'help' }, `${vals.length} value(s) among the active people; ${unmapped} without an OU. Values are compared without regard to case.${isAdmin ? ' Map adds a rule - save to keep it.' : ''}`),
         h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
           h('thead', null, h('tr', null, h('th', null, pl.field), h('th', { class: 'num' }, 'People'), h('th', null, 'OU from the rules'), h('th', null, ''))),
           h('tbody', null, vals.map((v) => h('tr', { class: v.ou ? '' : 'row-error' },

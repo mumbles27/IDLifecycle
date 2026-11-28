@@ -78,6 +78,8 @@ modals, toasts, tables, form helpers) · `components.js` (mapping fields, sample
   server needs at least one `pending` change (or a source that yields one after "Run sync").
 * `internal/web/testdata/mock/` - in-memory mock of the API (`mock-api.js`) plus `mock.html?autologin=admin#/route`
   and `mock-selftest.html?user=admin&pass=admin-pass` for developing the UI without the backend; add `&theme=dark&palette=teal`
-  to open with a given look. Serve `static/`
+  to open with a given look, `&autologin=viewer1` for the read-only role, and switches such as `&run=running` or
+  `&empty=tables` for states the sample data does not show (listed in `mock-boot.js`). The mock selftest passes every
+  step; `mock-selftest.html` loads the real E2E server's fixtures (`selftestFixtures()` in `mock-api.js`). Serve `static/`
   at `/`, `testdata/selftest` at `/selftest/` and `testdata/mock` at `/mock/`; `go run ./cmd/idl-mockui` does exactly
   that on `127.0.0.1:8099` and prints both URLs. See [TESTING.md](TESTING.md#5-the-web-console-without-a-server).

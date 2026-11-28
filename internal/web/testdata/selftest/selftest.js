@@ -695,6 +695,10 @@ async function scenarioViewer() {
     if ($('.sidebar a[data-route="users"]')) {
       throw new Error('viewer can see the Users navigation entry');
     }
+    const banner = $('[data-test="dry-run-banner"]');
+    if (banner && !banner.hidden && /\bnull\b|\bundefined\b/.test(text(banner))) {
+      throw new Error(`the dry-run banner shows a stray value for a viewer: "${text(banner)}"`);
+    }
     const views = ['dashboard', 'approvals', 'runs', 'identities', 'manual', 'leavers', 'audit', 'mappings', 'roles', 'lifecycle', 'retention', 'placement', 'matching', 'sources', 'settings', 'tables'];
     for (const v of views) {
       await go(`#/${v}`, v);
@@ -705,12 +709,21 @@ async function scenarioViewer() {
       if ($$('main .notice-error').length > 0) {
         throw new Error(`viewer gets an error on #/${v}: ${text($('main .notice-error'))}`);
       }
+      // A part left out for viewers must not show up as the text "null" (Element.append prints it). The data
+      // browser shows stored values as they are, so it is not checked.
+      if (v !== 'tables' && strayText($('main'))) {
+        throw new Error(`viewer sees a stray "null" or "undefined" on #/${v}`);
+      }
       if (v === 'settings') {
         if ($('[data-test="set-save"]')) {
           throw new Error('viewer sees the settings Save button');
         }
         if ($$('main fieldset[disabled]').length === 0) {
           throw new Error('settings form is not read-only for a viewer');
+        }
+        // Template previews call an admin-only endpoint; a viewer would only get its 403s.
+        if ($('main [data-test="preview-out"]')) {
+          throw new Error('viewer sees template previews on the settings page');
         }
       }
     }
@@ -738,6 +751,17 @@ async function scenarioViewer() {
       log(`cleanup problem: ${e.message}`);
     }
   }
+}
+
+/** True when a text node under root reads just "null" or "undefined". */
+function strayText(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (/^(null|undefined)$/.test(n.nodeValue.trim())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function key(el, k) {
