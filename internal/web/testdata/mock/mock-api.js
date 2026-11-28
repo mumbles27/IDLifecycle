@@ -2411,12 +2411,12 @@ function route(method, path, params, body) {
     }
     db.session = { user: u, csrf: newId('csrf') };
     u.last_login_at = now();
-    return { user: { id: u.id, username: u.username, role: u.role }, csrf_token: db.session.csrf };
+    return { user: { id: u.id, username: u.username, role: u.role, auth_source: u.auth_source || 'local' }, csrf_token: db.session.csrf };
   }
   if (path === '/auth/me') {
     need('viewer');
     const u = db.session.user;
-    return { user: { id: u.id, username: u.username, role: u.role }, csrf_token: db.session.csrf };
+    return { user: { id: u.id, username: u.username, role: u.role, auth_source: u.auth_source || 'local' }, csrf_token: db.session.csrf };
   }
   if (method === 'POST' && path === '/auth/logout') {
     db.session = null;
