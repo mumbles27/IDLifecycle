@@ -109,7 +109,7 @@ export async function render(root, ctx) {
     else {
       parts.push(
         h('p', null, pill(last.status), ' ', h('a', { href: `#/runs/${encodeURIComponent(last.id)}` }, fmtTime(last.started_at)),
-          last.finished_at ? h('span', { class: 'muted' }, ` - took ${fmtDuration(last.started_at, last.finished_at)}`) : null),
+          last.finished_at ? h('span', { class: 'muted' }, ` · took ${fmtDuration(last.started_at, last.finished_at)}`) : null),
         last.error ? h('p', { class: 'notice notice-error' }, last.error) : null,
         counterGrid(last.counters));
     }
@@ -136,7 +136,7 @@ export async function render(root, ctx) {
         modeCard(status), schedulerCard(status), pendingCard(status)),
       h('div', { class: 'grid grid-cards' }, runCard(status)),
       sourcesCard(sources, sourcesError),
-      h('p', { class: 'muted small' }, `IDLifecycle ${status.version || ''} - database: ${status.db_driver || 'unknown'}`));
+      h('p', { class: 'muted small' }, `IDLifecycle ${status.version || ''} · database: ${status.db_driver || 'unknown'}`));
   }
 
   await load();

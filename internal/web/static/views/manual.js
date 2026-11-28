@@ -141,7 +141,7 @@ export async function render(root, ctx) {
       });
     });
     replaceContent(formHost, card(`New person (${src.name})`,
-      h('p', { class: 'help' }, `Fields marked * are required. The employee ID is generated (${src.id_prefix || ''}…). Preview shows the account the sync will propose.`),
+      h('p', { class: 'help mp-help' }, `Fields marked * are required. The employee ID is generated (${src.id_prefix || ''}…). Preview shows the account the sync will propose.`),
       form));
   }
 
@@ -213,7 +213,7 @@ export async function render(root, ctx) {
       title: `Edit ${p.external_id}`,
       wide: true,
       content: [
-        h('p', { class: 'help' }, 'Changes reach AD through the next sync (and its approvals), like an HR change.'),
+        h('p', { class: 'help mp-help' }, 'Changes reach AD through the next sync (and its approvals), like an HR change.'),
         personForm(fields, model),
       ],
       onSubmit: async () => {

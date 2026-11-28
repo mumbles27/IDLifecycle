@@ -114,7 +114,7 @@ export async function render(root, ctx) {
     const modal = openModal({
       title: `Test result: ${s.name}`,
       wide: true,
-      content: h('div', { 'data-test': 'test-result' },
+      content: h('div', { class: 'source-test', 'data-test': 'test-result' },
         h('p', null, pill(ok ? 'ok' : 'error', ok ? 'Connection OK' : 'Failed'), ' ',
           ok ? h('span', null, h('strong', null, String(res.count === undefined ? sample.length : res.count)), ' record(s) fetched') : null),
         res.error ? notice('error', res.error) : null,
@@ -176,12 +176,13 @@ export async function render(root, ctx) {
     const knownFormat = TERMINATION_FORMATS.some(([v]) => v === optModel.termination_date_format);
     const fmtModel = { choice: knownFormat ? optModel.termination_date_format : 'custom', custom: knownFormat ? '' : optModel.termination_date_format };
     let config = existing ? { ...(existing.config || {}) } : {};
-    const cfgBox = h('div', { class: 'stack-sm', 'data-test': 'source-config' });
+    const cfgBox = h('div', { class: 'stack-sm source-config', 'data-test': 'source-config' });
     // A manual source fixes these options on the server (ExternalID / Status / Terminated), so they are hidden for it.
     const idOpts = h('fieldset', { class: 'group' },
       h('legend', null, 'Identity options'),
-      field('External ID field', inputText(optModel, 'external_id_field', { placeholder: 'EmployeeId', 'data-test': 'opt-extid' }), { help: 'The source field that uniquely identifies a person. It is stored in the AD ID attribute (e.g. employeeID).' }),
-      field('Status field', inputText(optModel, 'status_field', { placeholder: 'Status' }), { help: 'Optional. Source field that says whether the person is still employed.' }),
+      h('div', { class: 'grid grid-2' },
+        field('External ID field', inputText(optModel, 'external_id_field', { placeholder: 'EmployeeId', 'data-test': 'opt-extid' }), { help: 'The source field that uniquely identifies a person. It is stored in the AD ID attribute (e.g. employeeID).' }),
+        field('Status field', inputText(optModel, 'status_field', { placeholder: 'Status' }), { help: 'Optional. Source field that says whether the person is still employed.' })),
       field('Terminated values', inputText(optModel, 'terminated_values', { placeholder: 'T, Terminated' }), { help: 'Comma-separated status values that mean "has left". Matching people are disabled, then deleted after the grace period.' }),
       inputCheck(optModel, 'missing_means_terminated', 'Treat people missing from the feed as terminated'),
       field('Missing grace runs', inputNumber(optModel, 'missing_grace_runs', { min: '0', step: '1' }), { help: 'How many consecutive runs a person may be absent before they count as terminated. Protects against partial feeds.' }));
@@ -214,7 +215,7 @@ export async function render(root, ctx) {
         // the field list is only a convenience; typing a name works without it
       }
     }
-    const termOpts = h('fieldset', { class: 'group', 'data-test': 'source-termination' },
+    const termOpts = h('fieldset', { class: 'group source-termination', 'data-test': 'source-termination' },
       h('legend', null, 'Leaving date (optional)'),
       h('p', { class: 'help' }, 'When the source has a termination or last-working-day date, people count as having left once it has passed, even if their status still says active. A future date does nothing yet; the person shows "Leaving on" that date.'),
       fieldOptions,

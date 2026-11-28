@@ -518,7 +518,7 @@ export async function render(root, ctx) {
     const body = h('div', { class: 'stack' },
       h('p', null, `Who is ${change.display || change.external_id} in Active Directory? Linking keeps the existing account (with its mailbox and files) instead of creating a new one.`),
       linkCandidatesTable(link, { onChoose: choose }));
-    const newBtn = h('button', { type: 'button', class: 'btn btn-danger', 'data-mutating': '', 'data-test': 'link-create-new', onclick: (e) => createNew(e.currentTarget) }, 'None of these: create a new account');
+    const newBtn = h('button', { type: 'button', class: 'btn btn-danger link-create-new', 'data-mutating': '', 'data-test': 'link-create-new', onclick: (e) => createNew(e.currentTarget) }, 'None of these: create a new account');
     const closeBtn = h('button', { type: 'button', class: 'btn', onclick: () => modal.close(false) }, 'Close');
     modal = openLinkModal(body, [newBtn, h('span', { class: 'spacer' }), closeBtn], async () => {
       if (changed) {
@@ -690,15 +690,17 @@ export async function render(root, ctx) {
       });
     }
     columns.push(
-      { label: 'Created', render: (c) => h('span', { title: fmtTime(c.created_at) }, relTime(c.created_at) || fmtTime(c.created_at)) },
+      { label: 'Created', className: 'col-when', render: (c) => h('span', { title: fmtTime(c.created_at) }, relTime(c.created_at) || fmtTime(c.created_at)) },
       { label: 'Type', render: (c) => typeTag(c.type) },
       {
         label: 'Identity',
+        className: 'col-who',
         render: (c) => h('div', null, h('div', null, c.display || c.external_id), c.display && c.external_id ? h('div', { class: 'muted small' }, c.external_id) : null),
       },
-      { label: 'Status', render: (c) => h('span', null, pill(c.status), ' ', undoPills(c)) },
+      { label: 'Status', render: (c) => h('span', { class: 'approval-status' }, pill(c.status), ' ', undoPills(c)) },
       {
         label: 'Summary',
+        className: 'col-summary',
         render: (c) => {
           const s = Array.isArray(c.summary) ? c.summary : [];
           if (s.length === 0) {
@@ -708,8 +710,11 @@ export async function render(root, ctx) {
         },
       },
       { label: 'Decided by', render: (c) => c.decided_by || '' },
-      { label: 'Actions', className: 'col-actions', render: actionsFor },
     );
+    // A viewer has no actions, so no empty column either.
+    if (canDecide) {
+      columns.push({ label: 'Actions', className: 'col-actions', render: actionsFor });
+    }
 
     const table = dataTable(columns, items, {
       caption: 'Changes',

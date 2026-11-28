@@ -31,7 +31,7 @@ export async function render(root, ctx) {
   });
   root.append(
     pageHeader('Data browser'),
-    h('p', { class: 'muted' }, 'Read-only view of selected database tables, for troubleshooting. Long values are shortened; click one to expand it.'),
+    h('p', { class: 'help' }, 'Read-only view of selected database tables, for troubleshooting. Long values are shortened; click one to expand it.'),
     tabs,
     h('div', { class: 'filters' }, field('Search', search)),
     listEl);

@@ -92,7 +92,7 @@ function makeManual(ident, { kind, key = '', label }, reload) {
     }
     return ok;
   }
-  const content = h('div', { class: 'stack', 'data-test': 'manual-dialog' },
+  const content = h('div', { class: 'stack ident-dialog', 'data-test': 'manual-dialog' },
     h('p', null, 'IDLifecycle stops changing ', h('strong', null, label), ` for ${ident.display || ident.external_id} until someone sets it back to Auto here. What is in AD now stays as it is.`),
     kind === 'all' ? notice('warn', 'Nothing at all is changed automatically for this person: no attribute, group, OU or cloud group updates, and no disable, enable or delete.') : null,
     risky
@@ -244,7 +244,7 @@ function managedCard(ident, ctx, reload) {
             }, 'Set the person back to Auto…') : null))
           : null),
       h('h3', null, 'Attributes'),
-      h('table', { class: 'data managed-table' },
+      h('div', { class: 'table-wrap' }, h('table', { class: 'data managed-table' },
         h('thead', null, h('tr', null, ['Attribute', 'In AD', 'Rules would set', 'Mode', h('span', { class: 'sr-only' }, 'Actions')].map((c) => h('th', null, c)))),
         h('tbody', null, attrs.length === 0
           ? h('tr', null, h('td', { colspan: '5', class: 'muted' }, 'No attributes are managed for this person.'))
@@ -253,9 +253,9 @@ function managedCard(ident, ctx, reload) {
             h('td', null, valueText(a.ad_value)),
             h('td', null, valueText(a.desired), String(a.desired ?? '') !== String(a.ad_value ?? '') ? h('span', { class: 'pill pill-pending managed-diff' }, 'differs') : null),
             h('td', null, modePill(a), manualNote(a)),
-            h('td', null, action(a, 'attribute', a.name, `the attribute ${a.name}`, `set ${a.name} to '${a.desired ?? ''}'`)))))),
+            h('td', null, action(a, 'attribute', a.name, `the attribute ${a.name}`, `set ${a.name} to '${a.desired ?? ''}'`))))))),
       h('h3', null, 'Groups'),
-      h('table', { class: 'data managed-table' },
+      h('div', { class: 'table-wrap' }, h('table', { class: 'data managed-table' },
         h('thead', null, h('tr', null, ['Group', 'Member now', 'Rules want', 'Mode', h('span', { class: 'sr-only' }, 'Actions')].map((c) => h('th', null, c)))),
         h('tbody', null, groups.length === 0
           ? h('tr', null, h('td', { colspan: '5', class: 'muted' }, 'No groups are managed for this person.'))
@@ -264,7 +264,7 @@ function managedCard(ident, ctx, reload) {
             h('td', null, yesNo(g.member)),
             h('td', null, yesNo(g.desired), Boolean(g.member) !== Boolean(g.desired) ? h('span', { class: 'pill pill-pending managed-diff' }, 'differs') : null),
             h('td', null, modePill(g), manualNote(g)),
-            h('td', null, action(g, 'group', g.group, `the group ${g.group}`, g.desired ? `add to ${g.group}` : `remove from ${g.group}`)))))),
+            h('td', null, action(g, 'group', g.group, `the group ${g.group}`, g.desired ? `add to ${g.group}` : `remove from ${g.group}`))))))),
       ou ? h('div', { ...rowAttrs('ou', ''), class: 'managed-ou' },
         h('h3', null, 'OU'),
         dl([
@@ -383,7 +383,7 @@ function retentionCard(ident, ctx, reload) {
   }
   const canChange = ctx.can('approver') && ident.state !== 'deleted' && ident.state !== 'merged';
   return card('Leaving and retention',
-    h('div', { 'data-test': 'ident-retention-card' }, lines.length ? lines : h('p', { class: 'muted' }, 'No retention information yet (it is worked out on the next sync).')),
+    h('div', { class: 'retention-lines', 'data-test': 'ident-retention-card' }, lines.length ? lines : h('p', { class: 'muted' }, 'No retention information yet (it is worked out on the next sync).')),
     canChange
       ? h('div', { class: 'row-gap' }, h('button', {
         type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'ident-retention-change',
@@ -426,7 +426,7 @@ async function changeRetention(ident, reload) {
     title: `Retention for ${ident.display || ident.external_id}`,
     submitLabel: 'Save retention',
     initialFocus: 'select',
-    content: h('div', { class: 'stack', 'data-test': 'retention-dialog' },
+    content: h('div', { class: 'stack ident-dialog', 'data-test': 'retention-dialog' },
       h('p', null, 'Now: ', h('strong', null, r.policy_name || 'not worked out yet'), r.reason ? ` (${retentionReasonText(r)})` : '', '.'),
       field('Retention policy', sel, { help: 'A policy chosen here wins over the conditions until it is set back to Automatic. Choosing a shorter period for someone disabled long ago plans their deletion on the next sync (it still needs approval as usual).' }),
       field('Reason', reason, { required: true, help: 'Required, at least 10 characters. Recorded in the person\'s history.' })),
