@@ -30,7 +30,8 @@ export async function render(root, ctx) {
     }),
   }) : null;
 
-  root.append(header, explainer(), mapper ? mapper.el : null, listEl);
+  // Element.append() would print a null as "null": the field mapper is for admins only.
+  root.append(...[header, explainer(), mapper ? mapper.el : null, listEl].filter(Boolean));
 
   function explainer() {
     return h('details', { class: 'card explain', open: true },

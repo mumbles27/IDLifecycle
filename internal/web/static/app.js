@@ -69,7 +69,8 @@ function updateStatusUi() {
   clear(shell.banner);
   shell.banner.hidden = !dry;
   if (dry) {
-    shell.banner.append(
+    // replaceContent, not Element.append: append() would print a null child as the text "null" for non-admins.
+    replaceContent(shell.banner,
       h('strong', null, 'DRY RUN MODE'),
       ' - changes are planned and recorded as "simulated", but nothing is written to Active Directory.',
       hasRole('admin') ? h('a', { href: '#/settings', class: 'banner-link' }, 'Go live in Settings') : null,
