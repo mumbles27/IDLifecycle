@@ -17,6 +17,8 @@ const state = {
   csrf: '',
   user: null,
   onUnauthorized: null,
+  rotating: null, // a password change in flight: it replaces the session cookie
+  generation: 0, // counts finished session replacements
 };
 
 export function getUser() {
@@ -71,7 +73,8 @@ async function parseBody(res) {
   }
 }
 
-export async function request(method, path, { body, params, quiet401 = false, background = false } = {}) {
+export async function request(method, path, { body, params, quiet401 = false, background = false, retried = false } = {}) {
+  const generation = state.generation;
   const headers = { Accept: 'application/json' };
   const init = { method, credentials: 'same-origin', headers };
   if (method !== 'GET' && method !== 'HEAD') {
@@ -105,6 +108,11 @@ export async function request(method, path, { body, params, quiet401 = false, ba
     || `Request failed (HTTP ${res.status}).`;
   const code = (errObj && errObj.code) || '';
 
+  if (res.status === 401 && !quiet401 && !retried && (state.rotating || state.generation !== generation)) {
+    // Sent with the cookie a password change just replaced: retry once with the new session.
+    await state.rotating;
+    return request(method, path, { body, params, quiet401, background, retried: true });
+  }
   if (res.status === 401 && !quiet401) {
     clearSession();
     if (state.onUnauthorized) {
@@ -156,11 +164,20 @@ export async function logout() {
 
 /** The server replaces the session (and its CSRF token) on a password change; keep the new one. */
 export async function changePassword(current, next) {
-  const resp = await api.post('/auth/password', { current, new: next });
-  if (resp && resp.csrf_token) {
-    setSession(resp);
+  let finished;
+  state.rotating = new Promise((resolve) => { finished = resolve; });
+  try {
+    const resp = await api.post('/auth/password', { current, new: next });
+    if (resp && resp.csrf_token) {
+      setSession(resp);
+    }
+    return state.user;
   }
-  return state.user;
+  finally {
+    state.generation += 1;
+    state.rotating = null;
+    finished();
+  }
 }
 
 /** What the login page may offer (public): { local_login, oidc: { enabled, label } }. */

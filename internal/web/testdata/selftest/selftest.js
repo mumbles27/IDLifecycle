@@ -258,7 +258,19 @@ async function scenarioChangePassword() {
   await go('#/dashboard', 'dashboard');
   await change(PASS, temp);
   await mutate('after the password change');
+  // Requests crossing the change carry the old cookie; they must be retried, not sign the user out.
+  let crossing = true;
+  const traffic = (async () => {
+    while (crossing) {
+      await api.get('/status').catch(() => {});
+    }
+  })();
   await change(temp, PASS); // later steps sign in with the original password
+  crossing = false;
+  await traffic;
+  if (!$('[data-test="whoami"]') || $('[data-test="login-user"]')) {
+    throw new Error('a request that crossed the password change signed the user out');
+  }
   await mutate('after changing it back');
 }
 
