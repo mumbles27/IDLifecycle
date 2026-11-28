@@ -118,3 +118,96 @@ func TestRetryOfAFailedUndoNeedsWhatApprovingIt(t *testing.T) {
 	e.must(err)
 	eq(t, "the undo ran", cloudMembers(f, "user-e1"), "")
 }
+
+// A retry that runs and fails again while an undo request's dry run runs leaves the status "failed" as before; the
+// request must still see that the change moved on.
+func TestUndoRequestSeesARetryDuringItsPreview(t *testing.T) {
+	e := newEnv(t)
+	c, _ := e.partlyFailedCloud()
+	pv := e.previewUndo(c.ID)
+	_, err := e.eng.Retry(e.ctx, c.ID, "alice", "", "")
+	e.must(err)
+	_, err = e.eng.Execute(e.ctx)
+	e.must(err)
+	again, _ := e.st.GetChange(e.ctx, c.ID)
+	eq(t, "failed again", again.Status, model.StatusFailed)
+	if _, err := e.eng.queueUndo(e.ctx, pv, "alice", "rolled back in a test", false, nil, ""); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("an undo built from the earlier preview: %v", err)
+	}
+}
+
+func TestRejectOfAFailedChangeOnlyWhenNothingWasWritten(t *testing.T) {
+	e := newEnv(t)
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "A", ""))
+	e.run()
+	e.fake.FailExternal["E1"] = "insufficient access rights"
+	e.approveAll(model.ChangeCreate)
+	cr := e.changes(model.StatusFailed, model.ChangeCreate)[0]
+	if _, err := e.eng.Reject(e.ctx, cr.ID, "alice", "not wanted after all"); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a failed create may have done part of its work: %v", err)
+	}
+
+	// An update whose script reported the item failed with nothing written: rejectable.
+	delete(e.fake.FailExternal, "E1")
+	_, err := e.eng.Retry(e.ctx, cr.ID, "alice", "", "")
+	e.must(err)
+	_, err = e.eng.Execute(e.ctx)
+	e.must(err)
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Lead", "A", ""))
+	e.run()
+	e.fake.FailExternal["E1"] = "insufficient access rights"
+	e.approveAll(model.ChangeUpdate)
+	up := e.changes(model.StatusFailed, model.ChangeUpdate)[0]
+	if pv, err := e.eng.PreviewUndo(e.ctx, up.ID); err != nil || pv.Undoable {
+		t.Fatalf("nothing to undo: %+v %v", pv.UndoPlan.Reason, err)
+	}
+
+	// The same update failing as a whole call (no result of its own): it may have written something.
+	delete(e.fake.FailExternal, "E1")
+	e.fake.ActionErr = errors.New("script timed out")
+	_, err = e.eng.Retry(e.ctx, up.ID, "alice", "", "")
+	e.must(err)
+	_, err = e.eng.Execute(e.ctx)
+	e.must(err)
+	if _, err := e.eng.Reject(e.ctx, up.ID, "alice", "not wanted after all"); !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("reject after an attempt without a result: %v", err)
+	}
+	if pv, err := e.eng.PreviewUndo(e.ctx, up.ID); err != nil || pv.Undoable || !strings.Contains(pv.Reason, "without a result") {
+		t.Fatalf("undo after an attempt without a result: %q %v", pv.Reason, err)
+	}
+
+	// Once an attempt reports again, a failure that wrote nothing can be rejected.
+	e.fake.ActionErr = nil
+	e.fake.FailExternal["E1"] = "insufficient access rights"
+	_, err = e.eng.Retry(e.ctx, up.ID, "alice", "", "")
+	e.must(err)
+	_, err = e.eng.Execute(e.ctx)
+	e.must(err)
+	got, err := e.eng.Reject(e.ctx, up.ID, "alice", "not wanted after all")
+	e.must(err)
+	eq(t, "rejected", got.Status, model.StatusRejected)
+}
+
+func TestPasswordTemplateErrorNeverQuotesTheTemplate(t *testing.T) {
+	e := newEnv(t)
+	e.tweak(func(s *model.Settings) {
+		s.NewUser.PasswordMode = model.PasswordModeTemplate
+		s.NewUser.PasswordTemplate = `Xy7!{{ slice .FirstName 0 50 }}`
+	})
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "A", ""))
+	e.run()
+	e.approveAll(model.ChangeCreate)
+	failed := e.changes(model.StatusFailed, model.ChangeCreate)
+	if len(failed) != 1 {
+		t.Fatalf("the create fails on the template: %+v", e.changes("", model.ChangeCreate))
+	}
+	msg := failed[0].Error
+	for _, bad := range []string{"slice", "FirstName", "Xy7", "{{"} {
+		if strings.Contains(msg, bad) {
+			t.Errorf("the change error quotes the template (%q): %s", bad, msg)
+		}
+	}
+	if !strings.Contains(msg, "password_template could not be rendered") {
+		t.Errorf("the error still says what failed: %s", msg)
+	}
+}

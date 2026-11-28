@@ -629,7 +629,10 @@ func db2Exercises() map[string]func(ctx context.Context, s *Store) error {
 			}
 			return nil
 		},
-		"FinishChange":           func(ctx context.Context, s *Store) error { return s.FinishChange(ctx, "c", model.StatusApplied, "") },
+		"FinishChange": func(ctx context.Context, s *Store) error { return s.FinishChange(ctx, "c", model.StatusApplied, "") },
+		"FinishChangeState": func(ctx context.Context, s *Store) error {
+			return s.FinishChangeState(ctx, "c", model.StatusFailed, "e", &model.AppliedState{At: now, Attempt: 1})
+		},
 		"FailInterruptedChanges": func(ctx context.Context, s *Store) error { return ign(s.FailInterruptedChanges(ctx)) },
 		"AppendAudit":            func(ctx context.Context, s *Store) error { return s.AppendAudit(ctx, "a", "x", "t", "i", nil) },
 		"ListAudit": func(ctx context.Context, s *Store) error {

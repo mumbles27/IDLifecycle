@@ -616,10 +616,17 @@ export async function render(root, ctx) {
       if (!undoing) {
         cell.append(h('button', { type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'retry', onclick: (e) => decide(change, 'retry', e.currentTarget) }, 'Retry'));
       }
-      if (!undoing && !change.applied_state) {
+      // Only a failed update or cloud change whose last attempt reported what it wrote is known to have written
+      // nothing (it may be rejected) or a part (that part may be undone). The server checks the same.
+      const st = change.applied_state;
+      const known = !!st && ITEM_TYPES.has(change.type) && st.attempt === change.attempts;
+      const b = (st && st.before) || {};
+      const wrote = known && ['attributes', 'groupsAdded', 'groupsRemoved', 'cloudAdded', 'cloudRemoved']
+        .some((k) => b[k] && Object.keys(b[k]).length > 0);
+      if (!undoing && known && !wrote) {
         cell.append(h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-test': 'reject', onclick: (e) => decide(change, 'reject', e.currentTarget) }, 'Reject…'));
       }
-      if (change.applied_state && isAdmin && undoOn && offersUndo(change)) {
+      if (wrote && isAdmin && undoOn && offersUndo(change)) {
         cell.append(undoButton(change, 'Roll back the part this change wrote before it failed (shows exactly what would happen first)'));
       }
     }

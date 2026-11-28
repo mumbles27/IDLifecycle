@@ -277,6 +277,14 @@ func planCreate(pc *PlanContext, id model.Identity, maps []effective, desired ma
 	if err != nil {
 		return nil, err
 	}
+	// Attribute and group holds (left from an earlier account, or pinned while the person had none) count here too, as
+	// the executor refuses a create that would break one.
+	for _, k := range sortedKeys(attrs) {
+		if pc.hold(id.ID, model.HoldAttribute, k, fmt.Sprintf("would set %s to '%s'", k, attrs[k])) {
+			delete(attrs, k)
+		}
+	}
+	groupDNs = pc.dropHeldGroups(id.ID, groupDNs, "would add to group ")
 
 	p := &Planned{Type: model.ChangeCreate, Payload: model.ChangePayload{OU: ou, Candidates: cands, Attributes: attrs, Groups: groupDNs}, place: place}
 	if pc.Settings.Placement.Enabled {

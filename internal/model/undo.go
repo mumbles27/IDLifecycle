@@ -48,6 +48,10 @@ type AppliedState struct {
 	UPN        string             `json:"upn,omitempty"`
 	Wrote      map[string]*string `json:"wrote,omitempty"`
 	At         time.Time          `json:"at"`
+	// Attempt is the attempt (Change.Attempts) this record was written by. For a failed change it says what is known:
+	// when it equals the change's attempts, Before names everything the last attempt wrote (possibly nothing); when
+	// it is older, the last attempt ended without a result (interrupted, or the whole call failed).
+	Attempt int `json:"attempt,omitempty"`
 }
 
 // Undo scripts (UndoPayload.Script): which action script runs the inverse.

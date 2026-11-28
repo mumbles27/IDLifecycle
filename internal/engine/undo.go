@@ -155,7 +155,9 @@ func (e *Engine) PlanUndoItems(ctx context.Context, id string, want []string) (U
 		return notUndoable(c, "Turn off dry run first: nothing is applied in dry run."), nil
 	case c.Status == model.StatusFailed && c.Type != model.ChangeUpdate && c.Type != model.ChangeCloudGroups:
 		return notUndoable(c, fmt.Sprintf("Only the written part of a failed update or cloud group change can be undone; retry this %s change, or put the account right by hand.", c.Type)), nil
-	case c.Status == model.StatusFailed && c.AppliedState == nil:
+	case c.Status == model.StatusFailed && (c.AppliedState == nil || c.AppliedState.Attempt != c.Attempts):
+		return notUndoable(c, "The last attempt of this change ended without a result of its own (interrupted, or the whole call failed), so what it wrote is not known; check the account, then retry it."), nil
+	case c.Status == model.StatusFailed && !wrotePart(c.AppliedState.Before):
 		return notUndoable(c, "This change failed before it wrote anything that can be undone; retry it or reject it."), nil
 	case c.Status != model.StatusApplied && c.Status != model.StatusFailed:
 		return notUndoable(c, fmt.Sprintf("Only applied changes (or the written part of a failed one) can be undone; this one is %s.", c.Status)), nil
@@ -562,7 +564,9 @@ func (e *Engine) queueUndo(ctx context.Context, pv UndoPreview, by, reason strin
 	if err != nil {
 		return model.Change{}, err
 	}
-	if cur.Status != orig.Status || cur.UndoneBy != orig.UndoneBy || cur.UndoPending != orig.UndoPending ||
+	// Attempts and the record's time also catch a retry that ran and failed again while the preview's dry run ran.
+	if cur.Status != orig.Status || cur.Attempts != orig.Attempts || !sameRecord(cur.AppliedState, orig.AppliedState) ||
+		cur.UndoneBy != orig.UndoneBy || cur.UndoPending != orig.UndoPending ||
 		!sameKeys(cur.UndoneItems, orig.UndoneItems) || !sameKeys(cur.UndoPendingItems, orig.UndoPendingItems) {
 		return model.Change{}, fmt.Errorf("%w: the change moved on since the undo was previewed (it is %s now); preview again", store.ErrConflict, cur.Status)
 	}

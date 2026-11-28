@@ -85,8 +85,8 @@ func (e *Engine) Reject(ctx context.Context, id, by, note string) (model.Change,
 		if err := e.failedOpen(ctx, c); err != nil {
 			return c, err
 		}
-		if c.AppliedState != nil {
-			return c, fmt.Errorf("%w: part of this change was written before it failed; undo that part, or retry the change", store.ErrConflict)
+		if err := rejectableFailed(c); err != nil {
+			return c, err
 		}
 		from = model.StatusFailed
 	}
@@ -134,6 +134,22 @@ func (e *Engine) Retry(ctx context.Context, id, by, note, confirm string) (model
 	return e.decide(ctx, id, model.StatusFailed, model.StatusApproved, by, note, "change.retry")
 }
 
+// rejectableFailed refuses rejecting failed change c unless it is known to have written nothing: only update and
+// cloud group changes record what a failed attempt wrote, and only when the last attempt gave a result of its own.
+func rejectableFailed(c model.Change) error {
+	if c.Type != model.ChangeUpdate && c.Type != model.ChangeCloudGroups {
+		return fmt.Errorf("%w: a failed %s change may have done part of its work, so it is not rejected; check the account, then retry it", ErrInvalid, c.Type)
+	}
+	st := c.AppliedState
+	switch {
+	case st == nil || st.Attempt != c.Attempts:
+		return fmt.Errorf("%w: the last attempt of this change ended without a result of its own (interrupted, or the whole call failed), so it may have written something; check the account, then retry it", store.ErrConflict)
+	case wrotePart(st.Before):
+		return fmt.Errorf("%w: part of this change was written before it failed; undo that part, or retry the change", store.ErrConflict)
+	}
+	return nil
+}
+
 // failedOpen refuses a decision about failed change c once an undo of it exists (waiting, approved, running or failed)
 // or it was undone in whole or part: from then on the undo, not the change, says what happens to the account.
 func (e *Engine) failedOpen(ctx context.Context, c model.Change) error {
@@ -149,7 +165,7 @@ func (e *Engine) failedOpen(ctx context.Context, c model.Change) error {
 	}
 	for _, f := range failed {
 		if f.Type == model.ChangeUndo && f.Payload.Undo != nil && f.Payload.Undo.Of == c.ID {
-			return fmt.Errorf("%w: an undo of this change failed (change %s); retry or reject that undo, or request a new one", store.ErrConflict, f.ID)
+			return fmt.Errorf("%w: an undo of this change failed (change %s); retry that undo, or request a new one (it replaces the failed one)", store.ErrConflict, f.ID)
 		}
 	}
 	return nil
@@ -267,7 +283,7 @@ func (e *Engine) applyBatch(ctx context.Context, s model.Settings, typ string, b
 	for _, c := range claimed {
 		if h := heldChange(c, holds[c.IdentityID], e.Now()); h != nil {
 			r := ad.Result{ChangeID: c.ID, Status: ad.StatusFailed, Error: heldText(h)}
-			e.recordResult(ctx, c, r, nil)
+			e.recordResult(ctx, c, r, nil, true)
 			res.failed++
 			res.failures = append(res.failures, fmt.Sprintf("%s %s (%s): %s", c.Type, c.Display, c.ExternalID, r.Error))
 			continue
@@ -383,18 +399,17 @@ func (e *Engine) applyBatch(ctx context.Context, s model.Settings, typ string, b
 	}
 
 	for _, c := range claimed {
-		r, pre := refused[c.ID]
+		r, known := refused[c.ID]
 		switch {
-		case pre:
+		case known:
 		case callErr != nil:
 			r = ad.Result{ChangeID: c.ID, Status: ad.StatusFailed, Error: callErr.Error()}
 		default:
-			var ok bool
-			if r, ok = byID[c.ID]; !ok {
+			if r, known = byID[c.ID]; !known {
 				r = ad.Result{ChangeID: c.ID, Status: ad.StatusFailed, Error: "no result returned"}
 			}
 		}
-		e.recordResult(ctx, c, r, wrote[c.ID])
+		e.recordResult(ctx, c, r, wrote[c.ID], known)
 		if r.OK() {
 			res.applied++
 		} else {
@@ -424,7 +439,11 @@ func (e *Engine) initialPassword(ctx context.Context, s model.Settings, c model.
 	}
 	pw, err = RenderPassword(s.NewUser.PasswordTemplate, id.Attrs)
 	if err != nil {
-		return "", true, "initial password: new_user.password_template: " + strings.TrimPrefix(err.Error(), "template: "), nil
+		// The template's own error quotes the template, and change errors are shown to every viewer: say what went
+		// wrong in general words only. The detail stays in the service log.
+		e.Log.Warn("initial password template failed", "change", c.ID, "error", err)
+		return "", true, "initial password: new_user.password_template could not be rendered for this person " +
+			"(a function failed, or a field it uses has an unusable value); test the template under Settings and see the service log", nil
 	}
 	sam := ""
 	if len(c.Payload.Candidates) > 0 {
@@ -446,14 +465,36 @@ func (e *Engine) releaseClaimed(claimed []model.Change, cause error) {
 	}
 }
 
-// recordResult finishes the change and updates the identity link.
-func (e *Engine) recordResult(ctx context.Context, c model.Change, r ad.Result, wrote map[string]*string) {
+// recordResult finishes the change and updates the identity link. known says r is this change's own outcome (the
+// script's result for the item, or a refusal before anything was sent), not a whole-call error or a missing result.
+func (e *Engine) recordResult(ctx context.Context, c model.Change, r ad.Result, wrote map[string]*string, known bool) {
 	status, msg := model.StatusApplied, ""
 	if !r.OK() {
 		status = model.StatusFailed
 		msg = firstNonEmpty(r.Error, r.Message, "failed")
 	}
-	if err := e.Store.FinishChange(ctx, c.ID, status, msg); err != nil {
+	// The state before the change is kept for undo: of an applied change, and of a failed update or cloud group
+	// change whose outcome is known (the scripts report what they actually wrote, possibly nothing). It is written
+	// with the status, in one transaction.
+	var st *model.AppliedState
+	switch {
+	case status == model.StatusApplied && r.Status == ad.StatusApplied && r.Before != nil:
+		st = &model.AppliedState{Before: *r.Before}
+	case status == model.StatusFailed && known && (c.Type == model.ChangeUpdate || c.Type == model.ChangeCloudGroups):
+		st = &model.AppliedState{}
+		if r.Before != nil {
+			st.Before = *r.Before
+		}
+	}
+	if st != nil {
+		st.ObjectGUID, st.DN, st.Sam, st.UPN = firstNonEmpty(r.ObjectGUID, c.Payload.ObjectGUID), r.DN, r.Sam, r.UPN
+		st.Wrote, st.At, st.Attempt = wrote, e.Now(), c.Attempts+1 // the claim counted this attempt
+		if prev, err := e.Store.GetChange(ctx, c.ID); err == nil && prev.AppliedState != nil {
+			st.Before = mergeBefore(prev.AppliedState.Before, st.Before) // an earlier attempt wrote part of it already
+		}
+	}
+	if err := e.Store.FinishChangeState(ctx, c.ID, status, msg, st); err != nil {
+		// The row stays applying; Recover fails it at the next start with "verify the account in AD".
 		e.Log.Error("finish change", "change", c.ID, "error", err)
 	}
 	action := "change.applied"
@@ -464,19 +505,6 @@ func (e *Engine) recordResult(ctx context.Context, c model.Change, r ad.Result, 
 		"type": c.Type, "external_id": c.ExternalID, "identity_id": c.IdentityID, "result": r.Status, "message": r.Message, "error": msg, "dn": r.DN,
 		"sam": r.Sam, "upn": r.UPN,
 	})
-	// The state before the change is kept for undo: of an applied change, and of the part an update or cloud group
-	// change wrote before it failed (the scripts report only what they actually wrote).
-	partial := status == model.StatusFailed && r.Before != nil && wrotePart(*r.Before) &&
-		(c.Type == model.ChangeUpdate || c.Type == model.ChangeCloudGroups)
-	if (status == model.StatusApplied && r.Status == ad.StatusApplied && r.Before != nil) || partial {
-		st := model.AppliedState{Before: *r.Before, ObjectGUID: firstNonEmpty(r.ObjectGUID, c.Payload.ObjectGUID), DN: r.DN, Sam: r.Sam, UPN: r.UPN, Wrote: wrote, At: e.Now()}
-		if prev, err := e.Store.GetChange(ctx, c.ID); err == nil && prev.AppliedState != nil {
-			st.Before = mergeBefore(prev.AppliedState.Before, st.Before) // an earlier attempt wrote part of it already
-		}
-		if err := e.Store.SetChangeAppliedState(ctx, c.ID, st); err != nil {
-			e.Log.Error("record the state before the change", "change", c.ID, "error", err)
-		}
-	}
 	if c.Type == model.ChangeUndo {
 		if r.OK() {
 			e.finishUndo(ctx, c, r)

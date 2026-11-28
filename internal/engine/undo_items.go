@@ -234,6 +234,15 @@ func mergeBefore(first, then model.BeforeState) model.BeforeState {
 	return out
 }
 
+// sameRecord reports whether two reads of a change's applied state are the same record (written at the same time by
+// the same attempt).
+func sameRecord(a, b *model.AppliedState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.At.Equal(b.At) && a.Attempt == b.Attempt
+}
+
 // sameKeys reports whether two item maps (UndoneItems, UndoPendingItems) name the same parts.
 func sameKeys(a, b map[string]string) bool {
 	if len(a) != len(b) {
