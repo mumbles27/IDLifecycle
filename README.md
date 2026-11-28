@@ -503,7 +503,7 @@ keep a random part in it. The preview shows a sample password and whether AD's c
   an Excel day number) or your own Go layout. A future date does nothing yet; the person's page and *Leavers* show
   "Leaving on …". An unreadable date is ignored and counted as a warning. A date that is cleared or moved later makes
   the person active again (re-enabled like any rehire);
-* they are missing from the source for `missing_grace_runs` runs (`missing_means_terminated`).
+* they are missing from the source for more than `missing_grace_runs` runs (`missing_means_terminated`).
 
 **What happens then.** A **disable** change: the account is disabled, moved to the Disabled OU, removed from its
 groups except those you keep (*Lifecycle groups*: *disabled_remove*, *disabled_keep*) and added to the groups for
