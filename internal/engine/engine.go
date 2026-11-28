@@ -43,6 +43,9 @@ type Engine struct {
 	execMu       sync.Mutex
 	kick         chan struct{}
 	lastDeferred int // deletes held back by max_deletes_per_day at the last executor pass (guarded by execMu)
+	// failedMu makes deciding about a failed change atomic: a retry, a reject and an undo request each check the
+	// change and then move it, and two of them must never both pass their check.
+	failedMu sync.Mutex
 
 	snapMu     sync.Mutex
 	snapCache  *cachedSnapshot // the last AD snapshot (sync or impact preview), reused by previews
@@ -394,9 +397,14 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 			switch oc.Status {
 			case model.StatusApplying:
 				keep[oc.ID], skip = true, true
-			case model.StatusApproved, model.StatusFailed:
-				// Same plan already queued/failed: keep it (a failed one waits for a human to retry).
+			case model.StatusApproved:
 				if oc.PayloadHash == hash {
+					keep[oc.ID], skip = true, true
+				}
+			case model.StatusFailed:
+				// Same plan already failed: keep it, it waits for a human to retry. Not once an undo took over the
+				// part it wrote: it can no longer be retried, so the plan is proposed afresh.
+				if oc.PayloadHash == hash && !e.undoTookOver(ctx, oc.ID) {
 					keep[oc.ID], skip = true, true
 				}
 			case model.StatusPending, model.StatusSimulated:
@@ -506,6 +514,16 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 	}
 	e.writeReport(ctx, run, settings, snap.Users, reported, pc.Links, plans, notes)
 	return nil
+}
+
+// undoTookOver reports whether failed change id was undone (in whole or part) or has an undo open; such a change is
+// never retried (see Retry). A read error counts as no: the failed change then keeps blocking the same plan.
+func (e *Engine) undoTookOver(ctx context.Context, id string) bool {
+	c, err := e.Store.GetChange(ctx, id)
+	if err != nil || c.AppliedState == nil {
+		return false
+	}
+	return c.UndoneBy != "" || len(c.UndoneItems) > 0 || c.UndoPending != "" || len(c.UndoPendingItems) > 0
 }
 
 func (e *Engine) supersede(ctx context.Context, c model.Change, cnt map[string]int) {

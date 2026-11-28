@@ -136,8 +136,8 @@ type Planned struct {
 }
 
 // PlanIdentity decides what (if anything) must change for one person. acct is nil when no AD account is linked.
-// A state hold (an undone create, link, disable or enable) drops a lifecycle change; attribute, group and OU holds are
-// applied while planning an update.
+// A state hold (an undone create, link, disable or enable) drops a lifecycle change; attribute holds are applied while
+// planning an update, group and OU holds while planning an update, a disable or an enable.
 func PlanIdentity(pc *PlanContext, id model.Identity, acct *ad.User) (*Planned, []string, error) {
 	p, warnings, err := planIdentity(pc, id, acct)
 	if err == nil && pc.heldWhole(id, p) {
@@ -195,7 +195,7 @@ func planIdentity(pc *PlanContext, id model.Identity, acct *ad.User) (*Planned, 
 		return planDeactivate(pc, id, acct), warnings, nil
 	}
 	if !acct.Enabled {
-		return planEnable(pc, acct, groupDNs, place.OU), warnings, nil
+		return planEnable(pc, id, acct, groupDNs, place.OU), warnings, nil
 	}
 	return planUpdate(pc, id, acct, maps, desired, groupDNs, place), warnings, nil
 }
@@ -370,13 +370,17 @@ func planDeactivate(pc *PlanContext, id model.Identity, acct *ad.User) *Planned 
 		if ret.Reason != model.RetentionReasonDefault {
 			p.Summary = append(p.Summary, "Retention policy: "+retentionText(ret))
 		}
-		p.Payload.RemoveGroups, p.Payload.AddGroups = disableGroups(pc, acct, pol.ExtraKeepGroups...)
+		remove, add := disableGroups(pc, acct, pol.ExtraKeepGroups...)
+		// Group and OU holds count on the way out too: a held group is kept and a held account stays where it is.
+		p.Payload.RemoveGroups = pc.dropHeldGroups(id.ID, remove, "would remove from group ")
+		p.Payload.AddGroups = pc.dropHeldGroups(id.ID, add, "would add to group ")
 		if n := len(p.Payload.RemoveGroups); n > 0 {
 			p.Summary = append(p.Summary, fmt.Sprintf("Remove from %d group(s)", n))
 		}
 		for _, g := range p.Payload.AddGroups {
 			p.Summary = append(p.Summary, "Add to group "+shortCN(g)+" (disabled accounts)")
 		}
+		pc.dropHeldMove(id.ID, p)
 		return p
 	}
 
@@ -404,25 +408,30 @@ func retentionText(r ResolvedRetention) string {
 	return fmt.Sprintf("%s (%s; %s)", r.Policy.Name, why, days)
 }
 
-func planEnable(pc *PlanContext, acct *ad.User, groupDNs []string, ou string) *Planned {
-	p := &Planned{Type: model.ChangeEnable, Payload: model.ChangePayload{ObjectGUID: acct.ObjectGUID, DN: acct.DN, AddGroups: groupDNs}}
+func planEnable(pc *PlanContext, id model.Identity, acct *ad.User, groupDNs []string, ou string) *Planned {
+	p := &Planned{Type: model.ChangeEnable, Payload: model.ChangePayload{ObjectGUID: acct.ObjectGUID, DN: acct.DN,
+		AddGroups: pc.dropHeldGroups(id.ID, groupDNs, "would add to group ")}}
 	p.Summary = append(p.Summary, fmt.Sprintf("Re-enable account %s (active again in source)", acct.Sam))
 	if ou != "" && !strings.EqualFold(parentDN(acct.DN), ou) &&
 		(pc.Settings.Engine.EnforceOU || pc.isDisabledOU(parentDN(acct.DN))) {
 		p.Payload.MoveTo = ou
 		p.Summary = append(p.Summary, "Move to "+ou)
 	}
-	for _, g := range groupDNs {
+	for _, g := range p.Payload.AddGroups {
 		p.Summary = append(p.Summary, "Add to group "+shortCN(g))
 	}
 	// Groups only disabled accounts are in (lifecycle_groups.disabled_add) are left on re-enable.
 	for _, g := range lifecycleDNs(pc, pc.Settings.Lifecycle.DisabledAdd) {
 		if inGroups(acct.MemberOf, g) {
+			if pc.hold(id.ID, model.HoldGroup, g, "would remove from group "+shortCN(g)) {
+				continue
+			}
 			p.Payload.RemoveGroups = append(p.Payload.RemoveGroups, g)
 			p.Summary = append(p.Summary, "Remove from group "+shortCN(g)+" (disabled accounts)")
 		}
 	}
 	sort.Strings(p.Payload.RemoveGroups)
+	pc.dropHeldMove(id.ID, p)
 	return p
 }
 

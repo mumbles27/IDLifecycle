@@ -58,7 +58,8 @@ func (s *Store) attachUndo(ctx context.Context, list []model.Change) error {
 		if p := list[i].Payload.Undo; list[i].Type == model.ChangeUndo && p != nil {
 			list[i].UndoOf = p.Of
 		}
-		if list[i].Status != model.StatusApplied {
+		// A failed change can carry the state of the part it wrote before it failed (see engine recordResult).
+		if list[i].Status != model.StatusApplied && list[i].Status != model.StatusFailed {
 			continue
 		}
 		idx[list[i].ID] = i

@@ -920,7 +920,7 @@ func (s *Server) decideConfirmed(r *http.Request, action, id, note, confirm stri
 	case "reject":
 		return s.Engine.Reject(ctx, id, by, note)
 	case "retry":
-		return s.Engine.Retry(ctx, id, by, note)
+		return s.Engine.Retry(ctx, id, by, note, confirm)
 	}
 	return model.Change{}, errors.New("unknown action")
 }

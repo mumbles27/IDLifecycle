@@ -1587,11 +1587,11 @@ function Update-IDLGroupMembership {
         }
 
         $changes++
-        if ($null -ne $Added){
-            $Added.Add($groupDn)
-        }
-
         if ($DryRun){
+            if ($null -ne $Added){
+                $Added.Add($groupDn)
+            }
+
             Write-IDLLog "  WOULD: add $identity to $groupDn"
             Add-IDLReportRow -Action 'AddGroupMember' -Result 'Would' -Identity $identity -ObjectIdOrDN $userDn -Details $groupDn
             $Done.Add("would add to $groupDn")
@@ -1599,6 +1599,11 @@ function Update-IDLGroupMembership {
         }
 
         Add-ADGroupMember -Identity $groupDn -Members $userDn @serverParams
+        # Recorded once it is done, so a failed item's before names only what it wrote.
+        if ($null -ne $Added){
+            $Added.Add($groupDn)
+        }
+
         Write-IDLLog "  Added $identity to $groupDn"
         Add-IDLReportRow -Action 'AddGroupMember' -Result 'Applied' -Identity $identity -ObjectIdOrDN $userDn -Details $groupDn
         $Done.Add("added to $groupDn")
@@ -1611,11 +1616,11 @@ function Update-IDLGroupMembership {
         }
 
         $changes++
-        if ($null -ne $Removed){
-            $Removed.Add($groupDn)
-        }
-
         if ($DryRun){
+            if ($null -ne $Removed){
+                $Removed.Add($groupDn)
+            }
+
             Write-IDLLog "  WOULD: remove $identity from $groupDn"
             Add-IDLReportRow -Action 'RemoveGroupMember' -Result 'Would' -Identity $identity -ObjectIdOrDN $userDn -Details $groupDn
             $Done.Add("would remove from $groupDn")
@@ -1623,6 +1628,10 @@ function Update-IDLGroupMembership {
         }
 
         Remove-ADGroupMember -Identity $groupDn -Members $userDn -Confirm:$false @serverParams
+        if ($null -ne $Removed){
+            $Removed.Add($groupDn)
+        }
+
         Write-IDLLog "  Removed $identity from $groupDn"
         Add-IDLReportRow -Action 'RemoveGroupMember' -Result 'Applied' -Identity $identity -ObjectIdOrDN $userDn -Details $groupDn
         $Done.Add("removed from $groupDn")
@@ -1926,7 +1935,8 @@ function Update-IDLUserAttributes {
     <#
     .SYNOPSIS
         Applies only the set/clear values that differ, in ONE Set-ADUser call (honours DryRun). Returns 1 if anything
-        changed (or would), else 0. The previous value of every changed attribute ($null = was empty) goes to $Before.
+        changed (or would), else 0. The previous value of every changed attribute ($null = was empty) goes to $Before,
+        only once the write succeeded (a failed item's before then names exactly what it wrote).
     #>
     [CmdletBinding()]
     param(
@@ -1940,14 +1950,13 @@ function Update-IDLUserAttributes {
     )
 
     $replace = @{}
+    $previous = [ordered]@{}
     if ($null -ne $Desired){
         foreach ($name in $Desired.Keys){
             $current = Get-IDLAdValue -Object $User -Name $name
             if ($current -cne $Desired[$name]){
                 $replace[$name] = $Desired[$name]
-                if ($null -ne $Before){
-                    $Before[$name] = $current
-                }
+                $previous[$name] = $current
             }
         }
     }
@@ -1957,9 +1966,7 @@ function Update-IDLUserAttributes {
         $current = Get-IDLAdValue -Object $User -Name $name
         if ($null -ne $current){
             $clear.Add($name)
-            if ($null -ne $Before){
-                $Before[$name] = $current
-            }
+            $previous[$name] = $current
         }
     }
 
@@ -1974,6 +1981,7 @@ function Update-IDLUserAttributes {
         Write-IDLLog "  WOULD: update attributes on $identity ($detail)"
         Add-IDLReportRow -Action 'SetAttributes' -Result 'Would' -Identity $identity -ObjectIdOrDN $userDn -Details $detail
         $Done.Add("would update attributes ($detail)")
+        Add-IDLBeforeValues -Before $Before -Values $previous
         return 1
     }
 
@@ -1988,10 +1996,31 @@ function Update-IDLUserAttributes {
 
     $serverParams = Get-IDLServerParams -Server $Server
     Set-ADUser @setParams @serverParams
+    Add-IDLBeforeValues -Before $Before -Values $previous
     Write-IDLLog "  Updated attributes on $identity ($detail)"
     Add-IDLReportRow -Action 'SetAttributes' -Result 'Applied' -Identity $identity -ObjectIdOrDN $userDn -Details $detail
     $Done.Add("updated attributes ($detail)")
     return 1
+}
+
+function Add-IDLBeforeValues {
+    <#
+    .SYNOPSIS
+        Copies previous attribute values into a before record ($Before may be $null: nothing is recorded).
+    #>
+    [CmdletBinding()]
+    param(
+        [AllowNull()][System.Collections.IDictionary]$Before,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Values
+    )
+
+    if ($null -eq $Before){
+        return
+    }
+
+    foreach ($name in $Values.Keys){
+        $Before[$name] = $Values[$name]
+    }
 }
 
 function New-IDLBefore {

@@ -153,8 +153,12 @@ func (e *Engine) PlanUndoItems(ctx context.Context, id string, want []string) (U
 		return notUndoable(c, "Undo is turned off in Settings."), nil
 	case s.Engine.DryRun:
 		return notUndoable(c, "Turn off dry run first: nothing is applied in dry run."), nil
-	case c.Status != model.StatusApplied:
-		return notUndoable(c, fmt.Sprintf("Only applied changes can be undone; this one is %s.", c.Status)), nil
+	case c.Status == model.StatusFailed && c.Type != model.ChangeUpdate && c.Type != model.ChangeCloudGroups:
+		return notUndoable(c, fmt.Sprintf("Only the written part of a failed update or cloud group change can be undone; retry this %s change, or put the account right by hand.", c.Type)), nil
+	case c.Status == model.StatusFailed && c.AppliedState == nil:
+		return notUndoable(c, "This change failed before it wrote anything that can be undone; retry it or reject it."), nil
+	case c.Status != model.StatusApplied && c.Status != model.StatusFailed:
+		return notUndoable(c, fmt.Sprintf("Only applied changes (or the written part of a failed one) can be undone; this one is %s.", c.Status)), nil
 	case c.Type == model.ChangeDelete:
 		return notUndoable(c, "Deleted accounts can only be restored from the AD Recycle Bin (Restore-ADObject); IDLifecycle does not restore them."), nil
 	case c.UndoneBy != "":
@@ -550,6 +554,18 @@ func (e *Engine) queueUndo(ctx context.Context, pv UndoPreview, by, reason strin
 	u := *p.Undo
 	u.Force, u.Reason, u.Holds, u.RequestedBy, u.Batch = force, reason, holds, by, batch
 	p.Undo = &u
+	// The change must still be where the preview found it: a failed change may have been retried or rejected since,
+	// and the same parts may have been undone or queued for undo by someone else.
+	e.failedMu.Lock()
+	defer e.failedMu.Unlock()
+	cur, err := e.Store.GetChange(ctx, orig.ID)
+	if err != nil {
+		return model.Change{}, err
+	}
+	if cur.Status != orig.Status || cur.UndoneBy != orig.UndoneBy || cur.UndoPending != orig.UndoPending ||
+		!sameKeys(cur.UndoneItems, orig.UndoneItems) || !sameKeys(cur.UndoPendingItems, orig.UndoPendingItems) {
+		return model.Change{}, fmt.Errorf("%w: the change moved on since the undo was previewed (it is %s now); preview again", store.ErrConflict, cur.Status)
+	}
 	// An earlier failed undo of the same parts is replaced by this one (retrying it would run the old plan).
 	if failed, err := e.Store.ListChangesWithStatus(ctx, model.StatusFailed); err == nil {
 		for _, f := range failed {
@@ -561,6 +577,9 @@ func (e *Engine) queueUndo(ctx context.Context, pv UndoPreview, by, reason strin
 	applied := ""
 	if orig.AppliedAt != nil {
 		applied = " applied " + orig.AppliedAt.UTC().Format("2006-01-02 15:04") + " UTC"
+	}
+	if orig.Status == model.StatusFailed {
+		applied = " (the part written before it failed)"
 	}
 	summary := []string{fmt.Sprintf("UNDO of %s%s (requested by %s): %s", orig.Type, applied, by, reason)}
 	if u.Force {

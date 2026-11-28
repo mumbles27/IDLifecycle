@@ -2,7 +2,9 @@ package engine
 
 import (
 	"context"
+	"fmt"
 	"strings"
+	"time"
 
 	"idlifecycle/internal/model"
 )
@@ -64,7 +66,8 @@ func SuppressedText(lines []string) string {
 	return t
 }
 
-// dropHeldMove removes a planned OU move (and an OU choice) from an update when the identity has an ou hold.
+// dropHeldMove removes a planned OU move (and an OU choice) from an update, disable or enable when the identity has an
+// ou hold.
 func (pc *PlanContext) dropHeldMove(identityID string, p *Planned) {
 	if p.Payload.MoveTo == "" && !p.Payload.NeedsOU {
 		return
@@ -84,6 +87,19 @@ func (pc *PlanContext) dropHeldMove(identityID string, p *Planned) {
 		}
 	}
 	p.Summary = kept
+}
+
+// dropHeldGroups removes the AD groups (DNs) the identity has group holds for; verb starts the suppressed text
+// ("would add to group ").
+func (pc *PlanContext) dropHeldGroups(identityID string, dns []string, verb string) []string {
+	var out []string
+	for _, g := range dns {
+		if pc.hold(identityID, model.HoldGroup, g, verb+shortCN(g)) {
+			continue
+		}
+		out = append(out, g)
+	}
+	return out
 }
 
 // dropHeldCloud removes cloud group ids that the identity has cloud_group holds for. verb says what the plan would
@@ -167,4 +183,70 @@ func (e *Engine) recordSuppressed(ctx context.Context, holds map[string][]model.
 			}
 		}
 	}
+}
+
+// heldChange returns the active hold among holds (the change's identity's) that applying c would break, or nil. The
+// executor asks this at claim time, so a Manual pin taken after the approval still stops the change. Undo changes are
+// never held: taking a change back is what holds exist for.
+func heldChange(c model.Change, holds []model.Hold, now time.Time) *model.Hold {
+	if c.Type == model.ChangeUndo {
+		return nil
+	}
+	p := c.Payload
+	in := func(key string, lists ...[]string) bool {
+		for _, l := range lists {
+			for _, v := range l {
+				if strings.EqualFold(strings.TrimSpace(v), strings.TrimSpace(key)) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	for i := range holds {
+		h := &holds[i]
+		if !h.Active(now) {
+			continue
+		}
+		var hit bool
+		switch h.Kind {
+		case model.HoldAll:
+			hit = true
+		case model.HoldState:
+			hit = lifecycleChange(c.Type)
+		case model.HoldAttribute:
+			hit = in(h.Key, p.Clear, sortedKeys(p.Set), sortedKeys(p.Attributes))
+		case model.HoldGroup:
+			hit = in(h.Key, p.AddGroups, p.RemoveGroups, p.Groups)
+		case model.HoldOU:
+			hit = p.MoveTo != ""
+		case model.HoldCloudGroup:
+			// Removing every group removes the held one too, unless it is on the keep list.
+			hit = in(h.Key, p.CloudAdd, p.CloudRemove) || (p.CloudRemoveAll && !in(h.Key, p.CloudKeep))
+		}
+		if hit {
+			return h
+		}
+	}
+	return nil
+}
+
+// heldText explains why the executor did not apply a change that a hold now covers.
+func heldText(h *model.Hold) string {
+	what := h.Kind
+	switch h.Kind {
+	case model.HoldAll:
+		what = "the whole person (Manual)"
+	case model.HoldState:
+		what = "account state (no create, link, disable, enable or delete)"
+	case model.HoldOU:
+		what = "OU (no move)"
+	default:
+		what += " " + h.Key
+	}
+	t := fmt.Sprintf("not applied: a Manual hold on %s (set by %s) covers this change", what, orStr(h.CreatedBy, "someone"))
+	if h.Reason != "" {
+		t += fmt.Sprintf(" (%q)", h.Reason)
+	}
+	return t + ". Release the hold under Identities and retry, or reject this change"
 }

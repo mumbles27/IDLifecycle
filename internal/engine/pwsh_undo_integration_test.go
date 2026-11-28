@@ -1,6 +1,7 @@
 package engine
 
 import (
+	"encoding/json"
 	"os"
 	"regexp"
 	"strings"
@@ -113,4 +114,45 @@ func TestRealScriptsUndoOnePart(t *testing.T) {
 	eq(t, "title part undone", o.UndoneItems["attribute:title"] != "", true)
 	run := p.run()
 	eq(t, "the Manual title is not redone", run.Counters["planned_update"], 0)
+}
+
+// Set-IDLUser writes the title, then the group removal fails: the failed result names only the title, and the undo
+// of the failed change restores exactly that.
+func TestRealScriptsUndoTheWrittenPartOfAFailedUpdate(t *testing.T) {
+	p := newPwshEnv(t)
+	p.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "A", ""))
+	p.run()
+	eq(t, "created", p.approveAll(model.ChangeCreate), 1)
+
+	var st map[string]any
+	b, _ := os.ReadFile(p.state)
+	p.must(json.Unmarshal(b, &st))
+	st["faults"] = []any{map[string]any{"cmdlet": "Remove-ADGroupMember", "match": "", "message": "insufficient access rights"}}
+	b, _ = json.Marshal(st)
+	p.must(os.WriteFile(p.state, b, 0o600))
+
+	p.writeCSV(row("E1", "Jane", "Doe", "Engineering", "Senior Designer", "A", ""))
+	p.run()
+	p.approveAll(model.ChangeUpdate)
+	failed := p.changes(model.StatusFailed, model.ChangeUpdate)
+	if len(failed) != 1 || !strings.Contains(failed[0].Error, "insufficient access rights") {
+		t.Fatalf("the update fails on the group: %+v", failed)
+	}
+	c, err := p.st.GetChange(p.ctx, failed[0].ID)
+	p.must(err)
+	if c.AppliedState == nil || valueOf(c.AppliedState.Before.Attributes["title"]) != "Designer" ||
+		len(c.AppliedState.Before.GroupsRemoved) != 0 {
+		t.Fatalf("only the written title is recorded: %+v", c.AppliedState)
+	}
+	i, s := p.account("jdoe")
+	eq(t, "title written", attr(s.Users[i].Attributes, "title"), "Senior Designer")
+	eq(t, "still in both groups", len(s.Users[i].MemberOf), 2)
+
+	pv := p.previewUndo(c.ID)
+	eq(t, "the real dry run agrees", pv.DryRun.Status, "would")
+	eq(t, "nothing but the title", len(pv.Payload.AddGroups)+len(pv.Payload.RemoveGroups), 0)
+	p.undo(c.ID, false, nil)
+	i, s = p.account("jdoe")
+	eq(t, "title restored", attr(s.Users[i].Attributes, "title"), "Designer")
+	eq(t, "groups untouched", len(s.Users[i].MemberOf), 2)
 }
