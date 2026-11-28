@@ -232,10 +232,14 @@ func TestCloudSnapshotFailureLeavesADWorkAndOpenCloudChanges(t *testing.T) {
 	e.run()
 	open := e.changes(model.StatusPending, model.ChangeCloudGroups)[0]
 
+	n := &recordingNotifier{}
+	e.eng.Notifier = n
 	f.SnapshotErr = errors.New("AADSTS7000215: invalid client secret")
 	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Lead Designer", "A", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
 	run := e.run()
 	eq(t, "cloud error counted", run.Counters["cloud_errors"], 1)
+	eq(t, "a failed cloud snapshot fails the run", run.Status, model.RunError)
+	eq(t, "run_failed sent", len(n.events(model.EventRunFailed)), 1)
 	if !strings.Contains(run.Error, "Microsoft 365 groups") {
 		t.Errorf("the run says why: %q", run.Error)
 	}
@@ -412,4 +416,28 @@ func TestCloudRefsAreValidated(t *testing.T) {
 	if req := snapshotRequestFor(cfg); strings.Join(req.Groups, "|") != "GG-All" {
 		t.Errorf("cloud references never go into the AD snapshot request: %v", req.Groups)
 	}
+}
+
+func TestBulkGuardCountsLeaversCloudRemovals(t *testing.T) {
+	e := newEnv(t)
+	f := e.withCloud()
+	e.tweak(func(s *model.Settings) {
+		s.Lifecycle = model.LifecycleGroups{ActiveAdd: []string{ref(cgAll)}, DisabledRemove: model.DisabledRemoveAllExcept}
+	})
+	e.provision()
+	e.entraSync(f)
+	e.run()
+	e.approveAll(model.ChangeCloudGroups)
+
+	// Two leavers: two disables (within the limit of 3) plus two cloud removals, four destructive changes in all.
+	e.tweak(func(s *model.Settings) {
+		s.Approval.Disable, s.Approval.CloudGroups, s.Engine.MaxDestructivePerRun = "auto", "auto", 3
+	})
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "T", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "T", ""))
+	run := e.run()
+	eq(t, "guard tripped by the cloud removals", run.Counters["guard_tripped"], 1)
+	eq(t, "nothing applied", run.Counters["applied"], 0)
+	eq(t, "disables wait", len(e.changes(model.StatusPending, model.ChangeDisable)), 2)
+	eq(t, "cloud removals wait", len(e.changes(model.StatusPending, model.ChangeCloudGroups)), 2)
+	eq(t, "still in the cloud group", cloudMembers(f, "user-e1"), "All Staff")
 }

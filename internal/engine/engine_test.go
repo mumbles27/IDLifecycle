@@ -710,7 +710,7 @@ func TestApprovalStateMachine(t *testing.T) {
 	if _, err := e.eng.Approve(e.ctx, b.ID, "carol", ""); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("double approval must conflict: %v", err)
 	}
-	if _, err := e.eng.Retry(e.ctx, b.ID, "alice", ""); !errors.Is(err, store.ErrConflict) {
+	if _, err := e.eng.Retry(e.ctx, b.ID, "alice", "", ""); !errors.Is(err, store.ErrConflict) {
 		t.Fatalf("only failed changes can be retried: %v", err)
 	}
 	if _, err := e.eng.Approve(e.ctx, "nope", "alice", ""); !errors.Is(err, store.ErrNotFound) && !errors.Is(err, store.ErrConflict) {
@@ -736,7 +736,7 @@ func TestExecutionFailureAndRetry(t *testing.T) {
 	eq(t, "identity not linked", e.identity("E1").ADGUID, "")
 
 	delete(e.fake.FailExternal, "E1")
-	if _, err := e.eng.Retry(e.ctx, c.ID, "alice", "fixed"); err != nil {
+	if _, err := e.eng.Retry(e.ctx, c.ID, "alice", "fixed", ""); err != nil {
 		t.Fatal(err)
 	}
 	_, err := e.eng.Execute(e.ctx)
@@ -758,7 +758,7 @@ func TestADOutageFailsBatchWithoutLosingWork(t *testing.T) {
 		t.Errorf("error should say why: %q", c[0].Error)
 	}
 	e.fake.ActionErr = nil
-	_, err := e.eng.Retry(e.ctx, c[0].ID, "alice", "")
+	_, err := e.eng.Retry(e.ctx, c[0].ID, "alice", "", "")
 	e.must(err)
 	_, err = e.eng.Execute(e.ctx)
 	e.must(err)
@@ -813,6 +813,7 @@ func TestDuplicateADAccountsAreReportedNotGuessed(t *testing.T) {
 	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "New Title", "A", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
 	run := e.run()
 	eq(t, "plan error", run.Counters["plan_errors"], 1)
+	eq(t, "a plan error fails the run", run.Status, model.RunError)
 	if !strings.Contains(run.Error, "AD accounts share") {
 		t.Errorf("error: %q", run.Error)
 	}

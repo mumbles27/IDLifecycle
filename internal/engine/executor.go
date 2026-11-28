@@ -44,28 +44,53 @@ func (e *Engine) ApproveUndo(ctx context.Context, id, by, note, confirm string) 
 	if c.Type != model.ChangeUndo || c.Payload.Undo == nil {
 		return e.Approve(ctx, id, by, note)
 	}
-	s, err := e.Store.GetSettings(ctx)
-	if err != nil {
+	if err := e.checkUndoDecision(ctx, c, by, confirm, "approve"); err != nil {
 		return c, err
-	}
-	u := c.Payload.Undo
-	switch {
-	case !s.Undo.Enabled:
-		return c, fmt.Errorf("%w: undo is turned off in Settings", ErrInvalid)
-	case !strings.EqualFold(strings.TrimSpace(confirm), u.ConfirmText):
-		return c, fmt.Errorf("%w: type %s to confirm this undo", ErrInvalid, u.ConfirmText)
-	case s.Undo.SecondPerson && strings.EqualFold(by, u.RequestedBy):
-		return c, fmt.Errorf("%w: undo.second_person is on: someone other than %s must approve this undo", ErrForbidden, u.RequestedBy)
 	}
 	return e.decide(ctx, id, model.StatusPending, model.StatusApproved, by, note, "change.approve")
 }
 
-// Reject closes a pending change without applying it. A note is mandatory.
+// checkUndoDecision applies the rules for letting undo change c run (approve, or retry after it failed): undo is on,
+// confirm is the account name the request showed, and with undo.second_person by is not the requester.
+func (e *Engine) checkUndoDecision(ctx context.Context, c model.Change, by, confirm, verb string) error {
+	s, err := e.Store.GetSettings(ctx)
+	if err != nil {
+		return err
+	}
+	u := c.Payload.Undo
+	switch {
+	case !s.Undo.Enabled:
+		return fmt.Errorf("%w: undo is turned off in Settings", ErrInvalid)
+	case !strings.EqualFold(strings.TrimSpace(confirm), u.ConfirmText):
+		return fmt.Errorf("%w: type %s to confirm this undo", ErrInvalid, u.ConfirmText)
+	case s.Undo.SecondPerson && strings.EqualFold(by, u.RequestedBy):
+		return fmt.Errorf("%w: undo.second_person is on: someone other than %s must %s this undo", ErrForbidden, u.RequestedBy, verb)
+	}
+	return nil
+}
+
+// Reject closes a pending change without applying it, or a failed change that wrote nothing that can be undone (one a
+// hold stopped, say). A note is mandatory.
 func (e *Engine) Reject(ctx context.Context, id, by, note string) (model.Change, error) {
 	if strings.TrimSpace(note) == "" {
 		return model.Change{}, fmt.Errorf("%w: a note is required when rejecting", ErrInvalid)
 	}
-	c, err := e.decide(ctx, id, model.StatusPending, model.StatusRejected, by, note, "change.reject")
+	from := model.StatusPending
+	if c, err := e.Store.GetChange(ctx, id); err == nil && c.Status == model.StatusFailed {
+		e.failedMu.Lock()
+		defer e.failedMu.Unlock()
+		if c, err = e.Store.GetChange(ctx, id); err != nil {
+			return c, err
+		}
+		if err := e.failedOpen(ctx, c); err != nil {
+			return c, err
+		}
+		if c.AppliedState != nil {
+			return c, fmt.Errorf("%w: part of this change was written before it failed; undo that part, or retry the change", store.ErrConflict)
+		}
+		from = model.StatusFailed
+	}
+	c, err := e.decide(ctx, id, from, model.StatusRejected, by, note, "change.reject")
 	if err == nil && c.Type == model.ChangeLink && c.Payload.Link != nil {
 		// "Not this person": never propose these accounts for this identity again.
 		var guids []string
@@ -83,9 +108,51 @@ func (e *Engine) Reject(ctx context.Context, id, by, note string) (model.Change,
 	return c, err
 }
 
-// Retry re-queues a failed change.
-func (e *Engine) Retry(ctx context.Context, id, by, note string) (model.Change, error) {
+// Retry re-queues a failed change. A failed undo change needs what approving it needed: the typed confirmation and,
+// with undo.second_person, someone other than the requester. A change with an undo of its own (waiting, running,
+// failed or done) is not retried: the retry would write again what the undo takes back.
+func (e *Engine) Retry(ctx context.Context, id, by, note, confirm string) (model.Change, error) {
+	e.failedMu.Lock()
+	defer e.failedMu.Unlock()
+	c, err := e.Store.GetChange(ctx, id)
+	if err != nil {
+		return c, err
+	}
+	if c.Status == model.StatusFailed { // anything else: decide reports the conflict
+		if err := e.failedOpen(ctx, c); err != nil {
+			return c, err
+		}
+		if c.Type == model.ChangeUndo {
+			if c.Payload.Undo == nil {
+				return c, fmt.Errorf("%w: this undo change has no undo details", ErrInvalid)
+			}
+			if err := e.checkUndoDecision(ctx, c, by, confirm, "retry"); err != nil {
+				return c, err
+			}
+		}
+	}
 	return e.decide(ctx, id, model.StatusFailed, model.StatusApproved, by, note, "change.retry")
+}
+
+// failedOpen refuses a decision about failed change c once an undo of it exists (waiting, approved, running or failed)
+// or it was undone in whole or part: from then on the undo, not the change, says what happens to the account.
+func (e *Engine) failedOpen(ctx context.Context, c model.Change) error {
+	if c.UndoneBy != "" || len(c.UndoneItems) > 0 {
+		return fmt.Errorf("%w: this change was undone (in whole or part); it can no longer be retried or rejected", store.ErrConflict)
+	}
+	if c.UndoPending != "" || len(c.UndoPendingItems) > 0 {
+		return fmt.Errorf("%w: an undo of this change is waiting or running; decide about the undo instead", store.ErrConflict)
+	}
+	failed, err := e.Store.ListChangesWithStatus(ctx, model.StatusFailed)
+	if err != nil {
+		return err
+	}
+	for _, f := range failed {
+		if f.Type == model.ChangeUndo && f.Payload.Undo != nil && f.Payload.Undo.Of == c.ID {
+			return fmt.Errorf("%w: an undo of this change failed (change %s); retry or reject that undo, or request a new one", store.ErrConflict, f.ID)
+		}
+	}
+	return nil
 }
 
 func (e *Engine) decide(ctx context.Context, id, from, to, by, note, action string) (model.Change, error) {
@@ -187,6 +254,27 @@ func (e *Engine) applyBatch(ctx context.Context, s model.Settings, typ string, b
 		claimed = append(claimed, c)
 	}
 	if len(claimed) == 0 {
+		return nil
+	}
+	// A hold taken after the approval (a Manual pin) still wins: such a change fails with the hold named, for a person
+	// to look at, instead of being applied.
+	holds, err := e.Store.ActiveHolds(ctx, e.Now())
+	if err != nil {
+		e.releaseClaimed(claimed, err)
+		return err
+	}
+	free := claimed[:0:0]
+	for _, c := range claimed {
+		if h := heldChange(c, holds[c.IdentityID], e.Now()); h != nil {
+			r := ad.Result{ChangeID: c.ID, Status: ad.StatusFailed, Error: heldText(h)}
+			e.recordResult(ctx, c, r, nil)
+			res.failed++
+			res.failures = append(res.failures, fmt.Sprintf("%s %s (%s): %s", c.Type, c.Display, c.ExternalID, r.Error))
+			continue
+		}
+		free = append(free, c)
+	}
+	if claimed = free; len(claimed) == 0 {
 		return nil
 	}
 
@@ -376,8 +464,15 @@ func (e *Engine) recordResult(ctx context.Context, c model.Change, r ad.Result, 
 		"type": c.Type, "external_id": c.ExternalID, "identity_id": c.IdentityID, "result": r.Status, "message": r.Message, "error": msg, "dn": r.DN,
 		"sam": r.Sam, "upn": r.UPN,
 	})
-	if status == model.StatusApplied && r.Status == ad.StatusApplied && r.Before != nil {
+	// The state before the change is kept for undo: of an applied change, and of the part an update or cloud group
+	// change wrote before it failed (the scripts report only what they actually wrote).
+	partial := status == model.StatusFailed && r.Before != nil && wrotePart(*r.Before) &&
+		(c.Type == model.ChangeUpdate || c.Type == model.ChangeCloudGroups)
+	if (status == model.StatusApplied && r.Status == ad.StatusApplied && r.Before != nil) || partial {
 		st := model.AppliedState{Before: *r.Before, ObjectGUID: firstNonEmpty(r.ObjectGUID, c.Payload.ObjectGUID), DN: r.DN, Sam: r.Sam, UPN: r.UPN, Wrote: wrote, At: e.Now()}
+		if prev, err := e.Store.GetChange(ctx, c.ID); err == nil && prev.AppliedState != nil {
+			st.Before = mergeBefore(prev.AppliedState.Before, st.Before) // an earlier attempt wrote part of it already
+		}
 		if err := e.Store.SetChangeAppliedState(ctx, c.ID, st); err != nil {
 			e.Log.Error("record the state before the change", "change", c.ID, "error", err)
 		}

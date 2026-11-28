@@ -66,6 +66,7 @@ type correlator struct {
 	s        model.Settings
 	accounts []corrAccount
 	byGUID   map[string]*corrAccount
+	failed   map[string]bool // source ids whose fetch failed this run
 }
 
 // newCorrelator indexes the snapshot. owners maps an id attribute value to the identity with that external id.
@@ -101,6 +102,9 @@ func (c *correlator) usable(id model.Identity, a *corrAccount) bool {
 	}
 	if a.owner.ID == id.ID {
 		return false
+	}
+	if c.failed[a.owner.SourceID] {
+		return false // the owner's source failed this run: nobody knows whether that person still needs the account
 	}
 	// Another active record of the same source is a different person; an inactive one may be a rehire.
 	return a.owner.SourceID != id.SourceID || !a.owner.Active

@@ -257,17 +257,19 @@ func (e *Engine) PreviewImpact(ctx context.Context, req ImpactRequest) (*ImpactR
 	if err != nil {
 		return nil, err
 	}
-	var idents []model.Identity
+	var idents, others []model.Identity
 	for _, s := range srcs {
-		if !s.Enabled {
-			continue
-		}
 		list, err := st.ListIdentitiesBySource(ctx, s.ID)
 		if err != nil {
 			return nil, err
 		}
+		if !s.Enabled {
+			others = append(others, list...) // not planned, but they still own their accounts
+			continue
+		}
 		idents = append(idents, list...)
 	}
+	base.Others, prop.Others = others, others
 
 	snap, snapAt, err := e.previewSnapshot(ctx, mergeRequests(snapshotRequestFor(base), snapshotRequestFor(prop)), req.Refresh)
 	if err != nil {
