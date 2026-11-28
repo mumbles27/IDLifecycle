@@ -84,7 +84,11 @@ embedded web GUI.
    `audit-chain-v1`, so rewriting history needs the key as well as DB write access); `GET /api/audit/verify` recomputes it.
 8. **Auth**: local accounts (bcrypt), roles `admin|approver|viewer`, server-side sessions (token stored as
    SHA-256), CSRF header (plus a same-host check of any `Origin`) on every signed-in request except GET/HEAD/OPTIONS
-   (`POST /api/auth/login` has no session yet and gets only the Origin check), lockout after repeated failures, strict CSP, no CDN assets.
+   (`POST /api/auth/login` has no session yet and gets only the Origin check), lockout after repeated failures (cleared when an admin or
+   the CLI sets the password; a locked account still costs a bcrypt check, so timing does not tell it from an unknown name), strict CSP,
+   no CDN assets. Sessions end after 8 h without use or 24 h after sign-in, whichever is first: each request re-issues the cookie with that
+   expiry, except requests marked `X-IDL-Background: 1` (the console's timers), which do not count as use. A password change replaces the
+   session and returns its new CSRF token.
    **Optional Entra ID sign-in** (`internal/api/oidc.go`, `github.com/coreos/go-oidc/v3` + `golang.org/x/oauth2`): OpenID Connect
    authorization code flow with PKCE (S256), a nonce, and a `state` kept server-side (single use, 10 min) and bound to the browser by
    the `idl_oidc` cookie (HttpOnly, SameSite=Lax because the return from Entra ID is a cross-site top-level GET, Path `/api/auth/oidc`).
@@ -144,7 +148,9 @@ Nothing deletes identities, changes or audit rows in normal operation: a person 
 | `approved` | `applying` | executor picks it up | system |
 | `applying` | `applied` / `failed` | PowerShell result (`failed` with `not attempted: ...` when the batch could not be sent) | system |
 | `applying` | `failed` | service restart found it interrupted ("interrupted by service stop - verify the account in AD, then retry") | system |
-| `failed` | `approved` | retry | admin/approver |
+| `applying` | `failed` | at claim time a Manual hold covers it (`all`; `state` for create/link/disable/enable/delete; an overlapping attribute, group, OU or cloud group); the message names the hold and nothing is written. Undo changes are exempt | system |
+| `failed` | `approved` | retry (an `undo` change needs `{confirm}` and the second-person rule, as when it was approved; refused once an undo of the change exists) | admin/approver |
+| `failed` | `rejected` | reject (note required); only an `update` or `cloud_groups` whose last attempt reported its own result and wrote nothing; refused once an undo of the change exists | admin/approver |
 | `failed` | `superseded` | a new undo request replaces an earlier failed `undo` of the same change | system |
 
 Illegal: anything out of `applied`, `rejected`, `superseded`; out of `simulated` anything but `superseded` and (link) `rejected`; `rejected→approved`.
@@ -162,7 +168,9 @@ start-up share one `service.recover` row (`interrupted_changes` = how many). App
 ### 4a. Undo (`internal/engine/undo.go`, `holds.go`)
 
 * **Applied state.** When an action script applies an item it returns `before` (§6.2); the executor stores it with the after-DN/sam/upn and
-  what the change wrote (`wrote`) in `change_undo.applied_state`. Changes without it are not undoable.
+  what the change wrote (`wrote`) in `change_undo.applied_state`, in the same transaction as the change's status. A partly failed `update` or
+  `cloud_groups` item also returns the `before` of the writes that completed; it is stored with the attempt that wrote it, and a retry merges
+  with it. Changes without it are not undoable.
 * **`engine.PlanUndo`** builds the inverse from the original change and its applied state:
 
   | original (or an undo with this script) | script | inverse | `expect` (checked by the script before any write) | default holds |
@@ -174,21 +182,26 @@ start-up share one `service.recover` row (`interrupted_changes` = how many). App
   | `link` | Set-IDLLink | `externalId` = the previous id value (`""` = clear), `rename` + `proxyAddresses` = the previous names (`link_from` / `link_to`) | id value, names after the rename | `state` |
   | `cloud_groups` | Set-IDLCloudGroups | add `cloudRemoved`, remove `cloudAdded` | — | `cloud_group:<id>` |
 
-  Not undoable (409, reason in the preview): status ≠ applied, no applied state, `delete` (AD Recycle Bin only), already undone, an undo
+  Not undoable (409, reason in the preview): status ≠ applied (except a failed `update` or `cloud_groups` whose last attempt reported its
+  result: only what it wrote is undone, and after a whole-call error or an interruption it is refused), no applied state, `delete` (AD Recycle Bin only), already undone, an undo
   already open, nothing actually changed, a link that took the account over from another record (merge), identity merged / deleted,
   `undo.enabled` false, `engine.dry_run` true. A new request replaces an earlier *failed* undo of the same change.
 * **Request** (`POST /api/changes/{id}/undo`): the server recomputes the plan and its `preview_hash`, runs it with `-DryRun`, and refuses a
   stale hash, drift without `force`, a wrong typed confirmation (`confirm_text` = the account's sAMAccountName), a reason under 10
-  characters or a hold that wasn't offered. Creates a `pending` change of type `undo` with `payload.undo = {of, of_type, script, expect,
+  characters, a hold that wasn't offered, or a change that moved since the preview (status, undo markers, attempts, or a retry that
+  failed again). Creates a `pending` change of type `undo` with `payload.undo = {of, of_type, script, expect,
   link_from, link_to, rename, proxy_addresses, force, reason, holds, requested_by, confirm_text}` and the inverse in the normal payload fields.
 * **Approve** needs `{confirm}` = `confirm_text`; with `undo.second_person` the requester gets 403. Plain `Approve` and bulk refuse undo changes.
+  Retrying a failed undo needs the same confirmation and rule. A failed undo cannot be rejected; a new request replaces it.
 * **Apply**: undo changes run last. Drift ⇒ `failed` with `drift: ...`, nothing written; a retry repeats the same check. On success the
   original gets `undone_by`, the holds are created (`change_id` = the undo), and the identity follows: disable undone ⇒ `linked`; enable or
   create undone ⇒ `disabled`; link undone ⇒ `new`, AD fields cleared, the account added to `link_rejects`. Undo changes are themselves undoable (redo).
 * **Holds** (`identity_holds`): kinds `attribute` (LDAP name), `group` (as the planner writes it), `cloud_group` (object id), `ou`, `state`.
-  The planner and the impact preview drop held items for that identity (`ou` drops the move; `state` drops create, link, disable, enable and
+  The planner and the impact preview drop held items for that identity in every change type: a create leaves out held attributes and
+  groups, a disable or enable keeps held groups and does not move an `ou`-held account, and a leaver's cloud remove-all keeps every held
+  cloud group (`ou` drops the move; `state` drops create, link, disable, enable and
   delete; an inactive identity under a state hold gets nothing, and cloud-group changes wait until the person is active with an enabled
-  account). Expired holds (`until_at` past) are ignored. Run counter `on_hold`. Released with `DELETE /api/identities/{id}/holds/{hid}`.
+  account). The executor checks holds again when it claims a change (§4). Expired holds (`until_at` past) are ignored. Run counter `on_hold`. Released with `DELETE /api/identities/{id}/holds/{hid}`.
 * Audit: `change.undo_requested`, `change.approve`, `change.applied` / `change.failed` (the undo), `change.undone` (the original),
   `identity.state` with `change_type:"undo"`, `identity.hold_added`, `identity.hold_released`.
 
@@ -248,7 +261,9 @@ start-up share one `service.recover` row (`interrupted_changes` = how many). App
    accounts with an empty `id_attribute` (`includeUnlinked`) and the attributes the correlation rules read plus `adminCount`.
 4a. Correlation (`engine.correlate`): for every active record without an account by ID (and `link_decision != new`) the candidate accounts are
    those not ignored (`ignore_accounts`), not privileged (`adminCount=1`), not in `link_rejects`, and not linked to an *active* record of the
-   *same* source (another source = contractor -> employee, an inactive record = rehire). A candidate needs every `required` rule; `full` =
+   *same* source (another source = contractor -> employee, an inactive record = rehire). Owners are looked up among every stored record,
+   not only this run's, and an account whose owner's source failed this run is never a candidate (nor listed as unmatched in the
+   report), so a failed fetch cannot make accounts look unowned. A candidate needs every `required` rule; `full` =
    every rule. One full candidate alone ⇒ chosen; one full among others or one partial ⇒ chosen + `verify`; else nothing chosen. An account
    chosen for two records is chosen for neither. `link_decision = guid:X` ⇒ that account only, chosen. Records owning an account under
    discussion get no plan this run (`held_for_link`). Merged records are skipped (`merged`).
@@ -266,14 +281,15 @@ start-up share one `service.recover` row (`interrupted_changes` = how many). App
    `cloud_waiting`). Per person ONE `cloud_groups` change:
    - active: add = cloud refs of matched rules + `active_add` not held; remove the managed cloud groups no longer granted
      (`remove_stale_groups`);
-   - disable: `all_except` ⇒ `cloud_remove_all` with `cloud_keep` = keep + disabled_add (planned once; the identity carries
+   - disable: `all_except` ⇒ `cloud_remove_all` with `cloud_keep` = keep + disabled_add + every group with an active `cloud_group` hold (planned once; the identity carries
      `~cloud_removed_all` until a rehire), `managed` ⇒ remove the managed cloud groups held, `none` ⇒ nothing; plus add the `disabled_add`
      cloud refs;
    - enable: remove the `disabled_add` cloud refs held.
 
    Missing or non-manageable groups (dynamic, role-assignable, synced from AD, Exchange Online off) ⇒ one warning per run and never planned.
-   A failed cloud snapshot ⇒ counter `cloud_errors` and a run error, no cloud changes planned (open ones are not superseded), and the AD
-   work continues. The bulk-destructive guard also counts cloud removals of people who are no longer active. The executor runs
+   A failed cloud snapshot ⇒ counter `cloud_errors` and the run ends `error` (so `run_failed` is sent), no cloud changes planned (open ones
+   are not superseded), and the AD work continues. The bulk-destructive guard also counts cloud removals of people who are no longer
+   active, so one leaver can count twice (the disable and the cloud removal). The executor runs
    `cloud_groups` after the disables.
 5a. Name check (`engine.checkNames`): one `Test-IDLNames.ps1` call for every candidate of every create (sam, upn, mail, cn in the OU); names
    claimed by earlier creates of the run (ordered by external id) count as taken; taken candidates are dropped, none left ⇒ `needs_name` +
@@ -288,6 +304,7 @@ start-up share one `service.recover` row (`interrupted_changes` = how many). App
    pending, auto_approved, simulated, held, superseded, already_queued, applied, failed, deferred_deletes, warnings, plan_errors,
    skipped_no_id, skipped_duplicate_id, terminated_by_absence, merged, held_for_link, guard_tripped, link_guard_tripped,
    delete_guard_tripped, cloud_errors, cloud_waiting, uncorrelated_accounts, source_errors`, `on_hold` = items a Manual pin kept out of the plan, `manual_not_disabled` = people who left but are Manual).
+   The run ends `error` when anything was fatal, or `source_errors`, `cloud_errors` or `plan_errors` is above 0; otherwise `ok`.
 
 Identity events (`internal/engine/history.go`; audit rows with entity `identity`, actor `system`, detail always has `external_id` and
 `source_id`), written only when something actually changed, never on an unchanged sync:
@@ -393,7 +410,8 @@ Every item also carries `externalId`; for existing accounts the script **verifie
 equals externalId** and fails the item otherwise.
 
 **Undo support** (§4a). Results of `applied` and `would` items carry `before`, the account as the item found it (read live; not on
-`skipped` items or failed AD items):
+`skipped` items). A failed Set-IDLUser item carries the `before` of the writes that completed (attributes in one `Set-ADUser` call,
+recorded after it; each group change recorded after it succeeds; the move is never in `before`); other failed AD items carry none:
 * Set / Disable / Enable-IDLUser: `{"enabled":bool,"dn":"...","attributes":{"<name>":"<old>"|null},"groupsAdded":[DN],"groupsRemoved":[DN]}` —
   only attributes and groups that actually changed (no-ops, kept privileged groups and unknown groups are left out).
 * Set-IDLLink: `{"idValue":"<old or ''>","dn":"...","names":{"sam","upn","cn","mail","proxyAddresses":[..]}}` (`names` only when renamed).
@@ -490,10 +508,10 @@ Lists: `{"items":[...],"total":N}`; changes, runs, identities, audit, the table 
 | `GET /api/mapper/ad-attributes?refresh=1` | admin | `{source:"live|builtin",live_error,fetched_at,attributes:[{name,description,syntax,single_valued,mappable,reason,hint}]}`; live schema cached 30 min per `ad.server` |
 | `GET/POST /api/roles`, `GET/PUT/DELETE /api/roles/{id}` | admin (GET viewer) | `{id,name,description,enabled,priority,match:"all|any",conditions:[{attr,op,value,conditions?}],grants:{groups:[],ou,attributes:[{target_attr,template,mode,on_empty,value_type}]}}`; ops: `eq ne in not_in contains not_contains starts_with ends_with regex not_regex exists empty gt gte lt lte older_than_days newer_than_days template` (attr `*`, value = a template that renders true/yes/1) and the groups `all_of` / `any_of` (children in `conditions`, depth <= 3, <= 50 conditions per rule); validation errors name the path (`conditions[1].conditions[0].value`) |
 | `POST /api/roles/preview` | admin | `{record:{...}, rule?:{...unsaved rule...}}` → also `explain:[{path,attr,op,value,actual,matched}]` and `rule_matched` for the unsaved rule; otherwise → `{matched:[{id,name}],groups:[],ou,attributes:{attr:value}}` |
-| `GET/PUT /api/settings` | admin (GET viewer) | see §8; notification secrets are returned as `"********"` (sending it back keeps the stored value) |
+| `GET/PUT /api/settings` | admin (GET viewer) | see §8; notification secrets are returned as `"********"` (sending it back keeps the stored value); `new_user.password_template` is blank for non-admins, and its values are left out of audit details shown to them |
 | `POST /api/notifications/test` `{notifications:{...}}` | admin | sends a test message with the unsaved form values (masked secrets fall back to stored ones) → `{ok,error}` |
 | `GET /api/changes?status=&type=&q=` · `GET /api/changes/{id}` | viewer | change: `{id,run_id,identity_id,external_id,display,type,status,payload,summary:[strings],created_at,decided_by,decided_at,decision_note,applied_at,error,attempts}` |
-| `POST /api/changes/{id}/approve|reject|retry` `{note}` | approver | reject requires note |
+| `POST /api/changes/{id}/approve|reject|retry` `{note,confirm?}` | approver | reject requires note; retry of an `undo` change requires `confirm` (and the second-person rule); see §4 for which failed changes can be retried or rejected |
 | `POST /api/changes/bulk` `{ids:[],action:"approve|reject",note}` | approver | → `{results:[{id,ok,error}]}` |
 | `POST /api/changes/{id}/ou` `{ou,add_rule}` | approver (`add_rule`: admin) | pending/simulated create, update or enable: sets the OU / move target, clears `needs_ou`, remembers it for the person (`SetIdentityOU`); `add_rule` also adds the placement rule for the person's value; audited `change.set_ou` |
 | `GET /api/ad/groups?q=&max=` | admin | live group search (`Search-IDLGroups.ps1`): q 2-64 characters, max 1-100 (default 25) → `{groups:[{dn,sam,name,description,category,scope,privileged}],truncated}`; when AD cannot be asked: 200 with `error` and no groups |
@@ -520,7 +538,7 @@ Lists: `{"items":[...],"total":N}`; changes, runs, identities, audit, the table 
 | `GET /api/identities/{id}/history?limit=&before_seq=` | viewer | one person's timeline, newest first: the identity's own rows, the rows of its changes (joined on `changes.identity_id`, so older rows too) and of its `manual_people` record → `{items:[{seq,ts,actor,action,entity_type,entity_id,kind:"identity|change|console",title,lines:[..],change_id?,change_type?,detail}],next_before_seq (0 = no more)}`; `limit` default 50, max 200; titles and lines are plain English built server-side |
 | `DELETE /api/identities/{id}/holds/{hid}` (`?note=` or body `{note}`) | approver | "Set back to Auto": releases a Manual pin → the hold; audited `identity.hold_released` |
 | `POST /api/identities/{id}/holds` `{kind:"attribute|group|cloud_group|ou|state|all",key,reason (≥10),until?}` | approver | "Make Manual" without an undo → 201 hold `{id,identity_id,kind,key,until,reason,created_by,created_at,change_id,suppressed?:{summary,at}}`; audited `identity.hold_added` |
-| `GET /api/identities/{id}/managed?refresh=1` | viewer | `{identity_id,snapshot_at,account,attributes:[{name,ad_value,desired,mode:"auto|manual",sync,hold?}],groups:[{group,name,member,desired,mode,hold?}],ou:{current,desired,mode,hold?},person:{mode:"auto|manual|state",hold?,active},holds,warnings}` from the cached AD snapshot (≤ 15 min; `refresh` forces one). `GET /api/identities?manual=1` = people with a pin in force; list items carry `manual_count` |
+| `GET /api/identities/{id}/managed?refresh=1` | viewer (`refresh` approver) | `{identity_id,snapshot_at,account,attributes:[{name,ad_value,desired,mode:"auto|manual",sync,hold?}],groups:[{group,name,member,desired,mode,hold?}],ou:{current,desired,mode,hold?},person:{mode:"auto|manual|state",hold?,active},holds,warnings}` from the cached AD snapshot (≤ 15 min; `refresh` forces one). `GET /api/identities?manual=1` = people with a pin in force; list items carry `manual_count` |
 | `GET/POST /api/retention-policies`, `GET/PUT/DELETE /api/retention-policies/{id}` | admin (GET viewer) | list `{items:[policy],total,default_people}`; policy `{id,name,description,enabled,priority,match_mode,conditions,delete_after_days (0 = never),disabled_ou,extra_keep_groups,approval:""|"manual",created_at,updated_at,people}`; "Default" is a reserved name; deleting a policy clears assignments to it; audited `retention.create|update|delete` (entity `retention_policy`, before/after detail) |
 | `POST /api/retention-policies/test` `{policy,identity_id}` or `{policy,record}` | admin | `{matched,explain:[{path,attr,op,value,actual,matched}],note?}` (AD groups from the cached snapshot) |
 | `GET /api/retention/upcoming?days=&kind=delete|leaving&limit=&offset=` | viewer | `{items:[{kind,identity_id,display,external_id,ad_sam,disabled_at?,delete_due?,leave_date?,policy_id,policy_name,reason,assigned_by?,manual_hold}],total}`, soonest first, overdue deletes included |
