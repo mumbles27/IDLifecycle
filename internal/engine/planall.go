@@ -19,6 +19,11 @@ type planConfig struct {
 	// Retention are the retention policies (any order; sorted by priority when used); Sources name the sources for their conditions.
 	Retention []model.RetentionPolicy
 	Sources   []model.Source
+	// Others are the stored identities that are not planned in this pass (their source failed this run, or is off):
+	// they still own their AD accounts, so correlation must not see those accounts as free. FailedSources are the
+	// sources whose fetch failed this run: their people's accounts are not offered to anyone until the source is back.
+	Others        []model.Identity
+	FailedSources map[string]bool
 }
 
 // lifecycleGroupIDs lists every group the lifecycle settings name (as typed).
@@ -157,7 +162,7 @@ func planEveryone(cfg planConfig, snap *ad.Snapshot, cv *cloudView, idents []mod
 	var transferring map[string]bool
 	if s.Correlate.Enabled {
 		var warns []string
-		pc.Links, transferring, warns = correlate(s, snap.Users, idents, byExt)
+		pc.Links, transferring, warns = correlate(s, snap.Users, idents, cfg.Others, cfg.FailedSources, byExt)
 		cnt["warnings"] += len(warns)
 		for _, w := range warns {
 			warn("correlation warning", "warning", w)

@@ -813,6 +813,7 @@ func TestDuplicateADAccountsAreReportedNotGuessed(t *testing.T) {
 	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "New Title", "A", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
 	run := e.run()
 	eq(t, "plan error", run.Counters["plan_errors"], 1)
+	eq(t, "a plan error fails the run", run.Status, model.RunError)
 	if !strings.Contains(run.Error, "AD accounts share") {
 		t.Errorf("error: %q", run.Error)
 	}

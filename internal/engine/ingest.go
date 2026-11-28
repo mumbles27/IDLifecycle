@@ -37,7 +37,9 @@ func (e *Engine) finish(ctx context.Context, run *model.Run) {
 	now := e.Now()
 	run.FinishedAt = &now
 	run.Status = model.RunOK
-	if len(fatal) > 0 || run.Counters["source_errors"] > 0 {
+	// A failed source or cloud snapshot, or a plan error for a person, means part of the directory was not looked
+	// after this run: the status (and so the run_failed notification) says so, not only the error text.
+	if len(fatal) > 0 || run.Counters["source_errors"] > 0 || run.Counters["cloud_errors"] > 0 || run.Counters["plan_errors"] > 0 {
 		run.Status = model.RunError
 	}
 	// run.Error holds source/plan notes collected by sync; fatal errors are appended.
