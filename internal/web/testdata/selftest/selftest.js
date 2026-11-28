@@ -11,6 +11,7 @@
 
 import { api, login as apiLogin } from '../api.js';
 import '../app.js';
+import { setMode } from '../theme.js';
 
 const params = new URLSearchParams(location.search);
 const USER = params.get('user') || 'admin';
@@ -202,9 +203,15 @@ async function scenarioBranding() {
     throw new Error(`document.title "${document.title}" lacks "${name}"`);
   }
   if (brand.accent) {
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase();
-    if (accent !== brand.accent.toLowerCase()) {
-      throw new Error(`accent ${accent}, want ${brand.accent}`);
+    // Readable on white as it is; dark mode lightens it, whatever the machine running this prefers.
+    const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase();
+    setMode('light');
+    const light = accent();
+    setMode('dark');
+    const dark = accent();
+    setMode('system');
+    if (light !== brand.accent.toLowerCase() || dark === light) {
+      throw new Error(`accent ${light} (light) / ${dark} (dark), want ${brand.accent} in light mode only`);
     }
   }
 }
@@ -221,6 +228,47 @@ async function scenarioLogin() {
   if (!$('[data-test="brand"] [data-test="brand-logo"]')) {
     throw new Error('top bar logo missing');
   }
+}
+
+// Mode and palette are personal: saved in this browser, and the status colours stay put.
+async function scenarioAppearance() {
+  const root = document.documentElement;
+  const token = (name) => getComputedStyle(root).getPropertyValue(name).trim().toLowerCase();
+  const pick = (kind, value) => $(`[data-test="${kind}-option"][value="${value}"]`).click();
+
+  $('[data-test="appearance-toggle"]').click();
+  await waitFor(() => $('[data-test="appearance-panel"]'), 'the appearance panel');
+  if ($$('[data-test="palette-option"]').length < 2) {
+    throw new Error('no palettes to choose from');
+  }
+
+  pick('theme', 'dark');
+  if (root.dataset.theme !== 'dark' || getComputedStyle(root).colorScheme !== 'dark') {
+    throw new Error(`dark mode: data-theme ${root.dataset.theme}, color-scheme ${getComputedStyle(root).colorScheme}`);
+  }
+  const darkBackground = getComputedStyle(document.body).backgroundColor;
+  pick('theme', 'light');
+  if (root.dataset.theme !== 'light' || getComputedStyle(document.body).backgroundColor === darkBackground) {
+    throw new Error('light mode did not change the page');
+  }
+
+  const accent = token('--accent');
+  const danger = token('--danger');
+  pick('palette', 'teal');
+  if (root.dataset.palette !== 'teal' || token('--accent') === accent) {
+    throw new Error(`palette: data-palette ${root.dataset.palette}, accent ${token('--accent')}`);
+  }
+  if (token('--danger') !== danger) {
+    throw new Error('a palette changed the danger colour');
+  }
+  if (localStorage.getItem('idl.theme') !== 'light' || localStorage.getItem('idl.palette') !== 'teal') {
+    throw new Error('the choices were not saved');
+  }
+
+  pick('theme', 'system');
+  pick('palette', 'default');
+  document.body.click();
+  await waitFor(() => !$('[data-test="appearance-panel"]'), 'the panel to close on an outside click');
 }
 
 async function scenarioDashboard() {
@@ -1890,6 +1938,7 @@ async function scenarioIdentityRetention() {
 const STEPS = [
   ['branding (logo, product name, favicon)', scenarioBranding],
   ['login', scenarioLogin],
+  ['appearance: mode and palette', scenarioAppearance],
   ['dashboard renders status', scenarioDashboard],
   ['create mapping via modal', scenarioMapping],
   ['field mapper shows fields, attributes and problems', scenarioFieldMapper],

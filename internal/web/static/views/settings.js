@@ -264,7 +264,7 @@ function notificationsCard(doc, isAdmin) {
     smtpHelp,
     graphHelp,
     h('h3', null, 'Send a message when'),
-    h('div', { class: 'grid grid-2' }, NOTIFY_EVENTS.map(([key, label]) => inputCheck(events, key, label, { 'data-test': `set-notify-ev-${key}` }))),
+    h('div', { class: 'grid grid-2 notify-events' }, NOTIFY_EVENTS.map(([key, label]) => inputCheck(events, key, label, { 'data-test': `set-notify-ev-${key}` }))),
     testBtn ? h('div', { class: 'row-gap' }, testBtn,
       h('span', { class: 'help' }, `Uses the values in this form, even unsaved ones. Fields showing "${MASKED}" use the saved secret.`)) : null,
     status);
@@ -476,13 +476,13 @@ function backupsCard(doc, isAdmin) {
         res.next_due ? ['. Next scheduled backup: ', new Date(res.next_due).toLocaleString()] : '. Scheduled backups are off.'),
       files.length === 0
         ? h('p', { class: 'muted' }, 'No backups yet.')
-        : h('table', { class: 'data' },
+        : h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
           h('thead', null, h('tr', null, h('th', null, 'File'), h('th', null, 'Created'), h('th', { class: 'num' }, 'Size'), h('th', null, ''))),
           h('tbody', null, files.map((f) => h('tr', null,
             h('td', { class: 'mono small' }, f.name),
             h('td', null, new Date(f.created).toLocaleString()),
             h('td', { class: 'num' }, fmtBytes(f.size)),
-            h('td', null, h('a', { href: `/api/backups/${encodeURIComponent(f.name)}`, download: f.name, 'data-test': 'backup-download' }, 'Download')))))));
+            h('td', null, h('a', { href: `/api/backups/${encodeURIComponent(f.name)}`, download: f.name, 'data-test': 'backup-download' }, 'Download'))))))));
   };
 
   const nowBtn = h('button', {
@@ -647,13 +647,14 @@ export async function render(root, ctx) {
     const tzInput = inputText(schedule, 'timezone', { list: 'tz-list', placeholder: 'America/Chicago' });
     const scheduleCard = card('Schedule',
       inputCheck(schedule, 'enabled', 'Run automatically on a schedule', { 'data-test': 'set-sched-enabled' }),
-      field('Schedule type', inputSelect(schedule, 'kind', [
-        { value: 'interval', label: 'Every N minutes' },
-        { value: 'daily', label: 'Daily at a set time' },
-        { value: 'cron', label: 'Cron expression' },
-      ], { onchange: syncKind, 'data-test': 'set-kind' })),
-      intervalBox, dailyBox, cronBox,
-      field('Timezone', tzInput, { help: 'IANA name, e.g. America/Chicago. Applies to daily and cron schedules.' }),
+      h('div', { class: 'grid grid-2 schedule-grid' },
+        field('Schedule type', inputSelect(schedule, 'kind', [
+          { value: 'interval', label: 'Every N minutes' },
+          { value: 'daily', label: 'Daily at a set time' },
+          { value: 'cron', label: 'Cron expression' },
+        ], { onchange: syncKind, 'data-test': 'set-kind' })),
+        intervalBox, dailyBox, cronBox,
+        field('Timezone', tzInput, { help: 'IANA name, e.g. America/Chicago. Applies to daily and cron schedules.' })),
       tzList);
     syncKind();
 
@@ -705,7 +706,7 @@ export async function render(root, ctx) {
       h('p', { class: 'help' }, 'Decide per change type whether a person must approve it. New installs default to manual for everything.'),
       h('div', { class: 'quick-toggle' }, allAutoToggle,
         h('p', { class: 'help' }, 'Quick switch: sets every type below to auto (or back to manual).')),
-      h('div', { class: 'grid grid-2' }, rows));
+      h('div', { class: 'grid grid-2 approval-grid' }, rows));
 
     // ---- undo (only when the server reports the setting)
     let undoCard = null;
@@ -853,11 +854,12 @@ export async function render(root, ctx) {
       }
     };
     const newUserCard = card('New accounts',
-      field('Initial password', inputSelect(newUser, 'password_mode', [
-        { value: 'random', label: 'Random (recommended)' },
-        { value: 'template', label: 'Built from a template' },
-      ], { onchange: syncPwMode, 'data-test': 'set-pw-mode' })),
-      lengthBox,
+      h('div', { class: 'grid grid-2' },
+        field('Initial password', inputSelect(newUser, 'password_mode', [
+          { value: 'random', label: 'Random (recommended)' },
+          { value: 'template', label: 'Built from a template' },
+        ], { onchange: syncPwMode, 'data-test': 'set-pw-mode' })),
+        lengthBox),
       templateBox,
       mustChange,
       inputCheck(newUser, 'enabled', 'Create accounts enabled'));
@@ -898,7 +900,7 @@ export async function render(root, ctx) {
         });
       },
     },
-    isAdmin ? null : notice('info', 'Read-only: only administrators can change settings. Your role is ', pill(ctx.role), '.'),
+    isAdmin ? null : notice('info', 'Read-only: only administrators can change settings. Your role is ', h('strong', null, ctx.role), '.'),
     h('fieldset', { class: 'plain', disabled: !isAdmin }, h('div', { class: 'stack' }, scheduleCard, approvalCard, undoCard, engineCard, adCard, cloudCardObj.el, namingCard, newUserCard, notifyCard.el, authCard.el, backupCard.el)),
     isAdmin ? h('div', { class: 'savebar' }, reloadBtn, h('span', { class: 'spacer' }), saveBtn) : null);
 

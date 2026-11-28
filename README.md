@@ -835,7 +835,7 @@ installer creates the folder with a README; everything is optional and each file
 
 | File | Changes |
 |---|---|
-| `brand.json` | `{"product_name": "Acme Identity", "accent": "#0a7d5a"}` - the name in the top bar, sign-in page, page titles, tray tooltip and window titles (1-40 characters), and the web accent colour (`#rrggbb`, optional) |
+| `brand.json` | `{"product_name": "Acme Identity", "accent": "#0a7d5a"}` - the name in the top bar, sign-in page, page titles, tray tooltip and window titles (1-40 characters), and the web accent colour (`#rrggbb`, optional; it colours the Default palette and is adjusted where it would be hard to read, for example in dark mode) |
 | `logo.svg` or `logo.png` | the logo in the web console (SVG wins) and the tray settings window (PNG) |
 | `favicon.ico` | the browser tab icon |
 | `tray.ico` | the tray icon and the desktop windows (falls back to `favicon.ico`, then the default) |
@@ -845,6 +845,10 @@ used only when nobody but SYSTEM, Administrators and TrustedInstaller can change
 folders in `ProgramData`, so a folder someone else planted is ignored and a warning is logged). An invalid file (bad
 JSON, wrong format, too big) is ignored on its own; SVG logos are served with a sandboxing content security policy. The
 `branding_dir` setting in `config.json` points the service at another folder.
+
+Each person can also choose **Light, Dark or System** mode and a colour palette with the palette button in the top bar or
+on the sign-in page. That choice is saved in their browser and changes nothing for anyone else. Status colours such as
+DRY RUN and warnings are the same in every palette.
 
 ## Sign-in: local accounts and optional Microsoft Entra ID
 
