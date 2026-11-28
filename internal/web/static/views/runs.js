@@ -26,7 +26,9 @@ function compactCounters(c) {
   if (entries.length === 0) {
     return h('span', { class: 'muted' }, 'no changes');
   }
-  return h('span', { class: 'small' }, entries.slice(0, 5).map(([k, v]) => `${k.replace(/_/g, ' ')}: ${v}`).join(' · '));
+  // One unbreakable piece per counter, so a label never parts from its number.
+  const parts = entries.slice(0, 5).map(([k, v]) => h('span', { class: 'run-counter' }, `${k.replace(/_/g, ' ')}: ${v}`));
+  return h('span', { class: 'small run-counters' }, parts.flatMap((p, i) => (i > 0 ? [' · ', p] : [p])));
 }
 
 export async function render(root, ctx) {
@@ -75,12 +77,12 @@ async function renderList(root, ctx) {
     const total = resp && Number.isFinite(resp.total) ? resp.total : items.length;
     replaceContent(listEl,
       dataTable([
-        { label: 'Started', render: (r) => h('a', { href: `#/runs/${encodeURIComponent(r.id)}` }, fmtTime(r.started_at) || r.id) },
+        { label: 'Started', className: 'col-when', render: (r) => h('a', { href: `#/runs/${encodeURIComponent(r.id)}` }, fmtTime(r.started_at) || r.id) },
         { label: 'Trigger', render: (r) => [r.trigger, r.triggered_by ? h('span', { class: 'muted small' }, ` (${r.triggered_by})`) : null] },
         { label: 'Status', render: (r) => pill(r.status) },
         { label: 'Duration', render: (r) => fmtDuration(r.started_at, r.finished_at) },
         { label: 'Counters', render: (r) => compactCounters(r.counters) },
-        { label: 'Error', render: (r) => (r.error ? truncCell(r.error, 70) : '') },
+        { label: 'Error', className: 'col-error', render: (r) => (r.error ? truncCell(r.error, 70) : '') },
       ], items, { caption: 'Sync runs', empty: 'No runs yet.' }),
       pager({ total, limit: state.limit, offset: state.offset, onChange: (o, l) => { state.offset = o; state.limit = l; load(); } }));
   }
@@ -115,10 +117,11 @@ async function renderDetail(root, ctx, id) {
       }))
     : null);
 
-  async function load() {
+  // background: the timer's refresh, which must not keep the session alive.
+  async function load(background = false) {
     let run;
     try {
-      run = await api.get(`/runs/${encodeURIComponent(id)}`);
+      run = await (background ? api.poll : api.get)(`/runs/${encodeURIComponent(id)}`);
     }
     catch (e) {
       replaceContent(body, errorBox(e));
@@ -139,7 +142,7 @@ async function renderDetail(root, ctx, id) {
       undoBtn(run),
       h('p', null, h('a', { href: '#/approvals?status=' }, 'Browse all changes'), ' (filter by identity to see what this run planned).'));
     if (run.status === 'running' && !timer) {
-      timer = setInterval(load, 3000);
+      timer = setInterval(() => load(true), 3000);
     }
     else if (run.status !== 'running' && timer) {
       clearInterval(timer);

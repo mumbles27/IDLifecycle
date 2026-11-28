@@ -60,6 +60,8 @@ type Server struct {
 	OIDCHTTPClient *http.Client
 
 	limiter *ipLimiter
+	// managedGate lets one managed-fields read at a time use (and fill) the AD snapshot cache.
+	managedGate chan struct{}
 
 	schemaMu     sync.Mutex
 	schemaCached *schemaCache
@@ -81,6 +83,9 @@ const (
 	csrfHeader    = "X-CSRF-Token"
 	lockThreshold = 5
 	lockDuration  = 15 * time.Minute
+	// backgroundHeader marks the console's timer requests (status and run polling). They are served as usual but
+	// do not count as activity, so an open tab does not keep an idle session alive.
+	backgroundHeader = "X-IDL-Background"
 )
 
 // Handler returns the fully wrapped http.Handler.
@@ -96,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 			s.BaseCtx = context.Background()
 		}
 		s.limiter = newIPLimiter(30, 5*time.Minute)
+		s.managedGate = make(chan struct{}, 1)
 
 		mux := http.NewServeMux()
 		s.routes(mux)
@@ -204,13 +210,26 @@ func (s *Server) authenticate(w http.ResponseWriter, r *http.Request) (Principal
 		writeErr(w, http.StatusUnauthorized, "unauthenticated", "account unavailable")
 		return Principal{}, false
 	}
-	if now.Sub(se.LastSeenAt) > time.Minute {
-		_ = s.Store.TouchSession(r.Context(), hash, now.Add(sessionIdle))
+	if now.Sub(se.LastSeenAt) > time.Minute && r.Header.Get(backgroundHeader) != "1" {
+		// Slide the idle timeout and re-issue the cookie with it; neither goes past the absolute limit.
+		exp := sessionExpiry(se.CreatedAt, now)
+		_ = s.Store.TouchSession(r.Context(), hash, exp)
+		s.setCookie(w, c.Value, exp)
 	}
 	return Principal{User: u, CSRFToken: se.CSRFToken, TokenHash: hash}, true
 }
 
-// csrfOK enforces the double-submit header and a same-origin check on state-changing requests.
+// sessionExpiry is when a session used at now expires: sessionIdle later, but never past sessionMax after sign-in.
+func sessionExpiry(created, now time.Time) time.Time {
+	exp := now.Add(sessionIdle)
+	if limit := created.Add(sessionMax); limit.Before(exp) {
+		return limit
+	}
+	return exp
+}
+
+// csrfOK enforces a synchronizer token (the session's server-stored CSRF token must come back in a header) and a
+// same-origin check on state-changing requests.
 func (s *Server) csrfOK(w http.ResponseWriter, r *http.Request, p Principal) bool {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead, http.MethodOptions:

@@ -482,6 +482,9 @@ type AuditFilter struct {
 	// ErrorsOnly keeps failures: actions that end in failed/denied/rejected/blocked, and entries whose detail has a
 	// non-empty "error".
 	ErrorsOnly bool
+	// HiddenDetail is a detail substring the caller is shown redacted. With any Text or NotText term, rows that
+	// contain it are left out, so the search cannot be used to test what the redacted value contains.
+	HiddenDetail string
 }
 
 func (f AuditFilter) where(driver string) *where {
@@ -539,11 +542,15 @@ func (f AuditFilter) where(driver string) *where {
 	if !f.To.IsZero() {
 		w.add("ts < ?", ts(f.To))
 	}
+	detail := "detail_json"
+	if driver == DriverDB2 {
+		detail = "CAST(detail_json AS VARCHAR(32672))"
+	}
+	if f.HiddenDetail != "" && len(f.Text)+len(f.NotText) > 0 {
+		w.parts = append(w.parts, detail+" NOT LIKE "+pat+" ESCAPE '!'")
+		w.args = append(w.args, "%"+likeEscape(driver, f.HiddenDetail)+"%")
+	}
 	if f.ErrorsOnly {
-		detail := "detail_json"
-		if driver == DriverDB2 {
-			detail = "CAST(detail_json AS VARCHAR(32672))"
-		}
 		l := " LIKE " + pat + " ESCAPE '!'"
 		w.parts = append(w.parts, "(action"+l+" OR action"+l+" OR action"+l+" OR action"+l+" OR ("+detail+l+" AND "+detail+" NOT"+l+"))")
 		// '_' after "error":" is the LIKE single-character wildcard: a non-empty error value.

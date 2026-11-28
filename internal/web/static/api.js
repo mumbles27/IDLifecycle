@@ -17,6 +17,8 @@ const state = {
   csrf: '',
   user: null,
   onUnauthorized: null,
+  rotating: null, // a password change in flight: it replaces the session cookie
+  generation: 0, // counts finished session replacements
 };
 
 export function getUser() {
@@ -71,11 +73,16 @@ async function parseBody(res) {
   }
 }
 
-export async function request(method, path, { body, params, quiet401 = false } = {}) {
+export async function request(method, path, { body, params, quiet401 = false, background = false, retried = false } = {}) {
+  const generation = state.generation;
   const headers = { Accept: 'application/json' };
   const init = { method, credentials: 'same-origin', headers };
   if (method !== 'GET' && method !== 'HEAD') {
     headers['X-CSRF-Token'] = state.csrf;
+  }
+  if (background) {
+    // Timer requests do not count as activity, so an open tab still signs out when nobody uses it.
+    headers['X-IDL-Background'] = '1';
   }
   if (body !== undefined) {
     headers['Content-Type'] = 'application/json';
@@ -101,6 +108,11 @@ export async function request(method, path, { body, params, quiet401 = false } =
     || `Request failed (HTTP ${res.status}).`;
   const code = (errObj && errObj.code) || '';
 
+  if (res.status === 401 && !quiet401 && !retried && (state.rotating || state.generation !== generation)) {
+    // Sent with the cookie a password change just replaced: retry once with the new session.
+    await state.rotating;
+    return request(method, path, { body, params, quiet401, background, retried: true });
+  }
   if (res.status === 401 && !quiet401) {
     clearSession();
     if (state.onUnauthorized) {
@@ -113,6 +125,8 @@ export async function request(method, path, { body, params, quiet401 = false } =
 
 export const api = {
   get: (path, params) => request('GET', path, { params }),
+  /** GET for timers (polling): served as usual, but does not keep the session alive. */
+  poll: (path, params) => request('GET', path, { params, background: true }),
   post: (path, body) => request('POST', path, { body: body === undefined ? {} : body }),
   put: (path, body) => request('PUT', path, { body: body === undefined ? {} : body }),
   del: (path) => request('DELETE', path),
@@ -148,8 +162,22 @@ export async function logout() {
   }
 }
 
-export function changePassword(current, next) {
-  return api.post('/auth/password', { current, new: next });
+/** The server replaces the session (and its CSRF token) on a password change; keep the new one. */
+export async function changePassword(current, next) {
+  let finished;
+  state.rotating = new Promise((resolve) => { finished = resolve; });
+  try {
+    const resp = await api.post('/auth/password', { current, new: next });
+    if (resp && resp.csrf_token) {
+      setSession(resp);
+    }
+    return state.user;
+  }
+  finally {
+    state.generation += 1;
+    state.rotating = null;
+    finished();
+  }
 }
 
 /** What the login page may offer (public): { local_login, oidc: { enabled, label } }. */

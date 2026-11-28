@@ -68,6 +68,9 @@ func getDummyHash() []byte {
 	return dummyHash
 }
 
+// checkPassword is bcrypt's comparison; a variable so tests can count that every sign-in path pays for one.
+var checkPassword = bcrypt.CompareHashAndPassword
+
 type ipLimiter struct {
 	mu     sync.Mutex
 	max    int
@@ -155,24 +158,26 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 
 	u, err := s.Store.GetUserByName(ctx, strings.TrimSpace(in.Username))
 	if err != nil {
-		_ = bcrypt.CompareHashAndPassword(getDummyHash(), []byte(in.Password))
+		_ = checkPassword(getDummyHash(), []byte(in.Password))
 		s.auditAnon(r, "auth.login_failed", "", "unknown user") // never persist what was typed: it may be a password
 		generic()
 		return
 	}
 	if u.LockedUntil != nil && time.Now().Before(*u.LockedUntil) {
+		// Same cost as a password check, so timing does not tell a locked account from an unknown one.
+		_ = checkPassword(getDummyHash(), []byte(in.Password))
 		s.auditAnon(r, "auth.login_blocked", u.Username, "account locked")
 		generic() // same answer as a bad password so lockout state does not reveal that the account exists
 		return
 	}
 	if u.AuthSource == model.AuthOIDC {
 		// Entra ID accounts have no password here. Same answer and cost as a bad password.
-		_ = bcrypt.CompareHashAndPassword(getDummyHash(), []byte(in.Password))
+		_ = checkPassword(getDummyHash(), []byte(in.Password))
 		s.auditAnon(r, "auth.login_failed", u.Username, "Entra ID account used with a password")
 		generic()
 		return
 	}
-	if err := bcrypt.CompareHashAndPassword([]byte(u.PasswordHash), []byte(in.Password)); err != nil || u.Disabled {
+	if err := checkPassword([]byte(u.PasswordHash), []byte(in.Password)); err != nil || u.Disabled {
 		if err != nil {
 			_ = s.Store.RecordLoginFailure(ctx, u.ID, lockThreshold, lockDuration)
 		}
@@ -241,7 +246,7 @@ func (s *Server) handleChangePassword(w http.ResponseWriter, r *http.Request) {
 		badRequest(w, msg)
 		return
 	}
-	if bcrypt.CompareHashAndPassword([]byte(p.User.PasswordHash), []byte(in.Current)) != nil {
+	if checkPassword([]byte(p.User.PasswordHash), []byte(in.Current)) != nil {
 		writeErr(w, http.StatusForbidden, "bad_credentials", "current password is incorrect")
 		return
 	}
@@ -378,6 +383,13 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if err := s.Store.UpdateUser(r.Context(), next); err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if in.Password != "" {
+		// A reset is how an administrator lets a locked-out user back in.
+		if err := s.Store.ClearLockout(r.Context(), id); err != nil {
+			s.fail(w, r, err)
+			return
+		}
 	}
 	if next.Disabled || in.Password != "" || next.Role != cur.Role {
 		_ = s.Store.DeleteUserSessions(r.Context(), id)

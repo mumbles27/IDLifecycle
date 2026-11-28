@@ -100,7 +100,7 @@ export async function render(root, ctx) {
     }
     pl.field = pl.field || 'Department';
     pl.unmapped = pl.unmapped || 'hold';
-    const rulesEl = h('div', { 'data-test': 'placement-rules' });
+    const rulesEl = h('div', { class: 'placement-rules', 'data-test': 'placement-rules' });
     const valuesEl = h('div', { 'data-test': 'placement-values' }, loading());
     const status = h('div', { 'aria-live': 'polite' });
 
@@ -114,18 +114,18 @@ export async function render(root, ctx) {
 
     const drawRules = () => {
       if (pl.rules.length === 0) {
-        replaceContent(rulesEl, h('p', { class: 'muted' }, 'No rules yet. Add one below, import a CSV, or map the departments listed further down.'));
+        replaceContent(rulesEl, h('p', { class: 'muted' }, isAdmin ? 'No rules yet. Add one below, import a CSV, or map the departments listed further down.' : 'No rules yet.'));
         return;
       }
-      replaceContent(rulesEl, h('table', { class: 'data' },
+      replaceContent(rulesEl, h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
         h('thead', null, h('tr', null, h('th', null, `${pl.field} value`), h('th', null, 'OU'), h('th', null, ''))),
         h('tbody', null, pl.rules.map((rule, i) => {
           const ouInput = inputText(rule, 'ou', { class: 'mono', placeholder: 'OU=Finance,OU=Staff,DC=corp,DC=example,DC=com', required: true, 'data-test': 'rule-ou' });
           return h('tr', null,
             h('td', null, inputText(rule, 'match', { required: true, placeholder: 'Finance or Sales*', 'data-test': 'rule-match' })),
-            h('td', null, h('div', { class: 'row-gap' }, ouInput, isAdmin ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pick(rule, ouInput) }, 'Pick…') : null)),
+            h('td', null, h('div', { class: 'row-gap placement-ou' }, ouInput, isAdmin ? h('button', { type: 'button', class: 'btn btn-sm', onclick: () => pick(rule, ouInput) }, 'Pick…') : null)),
             h('td', null, isAdmin ? h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'aria-label': `Remove the rule for ${rule.match}`, onclick: () => { pl.rules.splice(i, 1); drawRules(); } }, 'Remove') : null));
-        }))));
+        })))));
     };
 
     const addRule = (match, ou) => {
@@ -155,8 +155,8 @@ export async function render(root, ctx) {
       }
       const unmapped = vals.filter((v) => !v.ou).length;
       replaceContent(valuesEl,
-        h('p', { class: 'help' }, `${vals.length} value(s) among the active people; ${unmapped} without an OU. Values are compared without regard to case. Map adds a rule - save to keep it.`),
-        h('table', { class: 'data' },
+        h('p', { class: 'help' }, `${vals.length} value(s) among the active people; ${unmapped} without an OU. Values are compared without regard to case.${isAdmin ? ' Map adds a rule - save to keep it.' : ''}`),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'data' },
           h('thead', null, h('tr', null, h('th', null, pl.field), h('th', { class: 'num' }, 'People'), h('th', null, 'OU from the rules'), h('th', null, ''))),
           h('tbody', null, vals.map((v) => h('tr', { class: v.ou ? '' : 'row-error' },
             h('td', null, v.value || h('span', { class: 'muted' }, '(empty)')),
@@ -171,7 +171,7 @@ export async function render(root, ctx) {
                   toast(`Rule for "${v.value}" added - save to keep it.`, 'ok');
                 }
               },
-            }, v.ou ? 'Change…' : 'Map…') : null))))));
+            }, v.ou ? 'Change…' : 'Map…') : null)))))));
     };
 
     const importInput = h('input', {

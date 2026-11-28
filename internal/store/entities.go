@@ -170,6 +170,12 @@ func (s *Store) RecordLoginFailure(ctx context.Context, id string, max int, lock
 	return err
 }
 
+// ClearLockout resets the failed-login counter and lifts any lockout (after an administrator sets a new password).
+func (s *Store) ClearLockout(ctx context.Context, id string) error {
+	_, err := s.exec(ctx, `UPDATE users SET failed_logins = 0, locked_until = '' WHERE id = ?`, id)
+	return err
+}
+
 func (s *Store) RecordLoginSuccess(ctx context.Context, id string) error {
 	_, err := s.exec(ctx, `UPDATE users SET failed_logins = 0, locked_until = '', last_login_at = ? WHERE id = ?`, ts(time.Now()), id)
 	return err

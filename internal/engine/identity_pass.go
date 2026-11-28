@@ -19,14 +19,20 @@ type plannedFor struct {
 
 // correlate proposes existing accounts for people who have none (by id attribute). It returns the proposals by
 // identity id and the objectGUIDs of accounts that are being handed over (their current owner gets no plan this run).
-func correlate(s model.Settings, users []ad.User, idents []model.Identity, byExt map[string][]*ad.User) (map[string]*model.LinkPayload, map[string]bool, []string) {
+// others are stored identities outside this pass (they still own their accounts); accounts owned by a person of a
+// source in failed are never offered, because that source could not say this run whether the person is still there.
+func correlate(s model.Settings, users []ad.User, idents, others []model.Identity, failed map[string]bool,
+	byExt map[string][]*ad.User) (map[string]*model.LinkPayload, map[string]bool, []string) {
 	owners := map[string]*model.Identity{}
-	for i := range idents {
-		if _, dup := owners[idents[i].ExternalID]; !dup {
-			owners[idents[i].ExternalID] = &idents[i]
+	for _, list := range [][]model.Identity{idents, others} {
+		for i := range list {
+			if _, dup := owners[list[i].ExternalID]; !dup && list[i].State != model.StateMerged {
+				owners[list[i].ExternalID] = &list[i]
+			}
 		}
 	}
 	c := newCorrelator(s, users, owners)
+	c.failed = failed
 	links := map[string]*model.LinkPayload{}
 	var warns []string
 	for _, id := range idents {

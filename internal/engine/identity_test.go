@@ -2,6 +2,7 @@ package engine
 
 import (
 	"errors"
+	"os"
 	"strings"
 	"testing"
 
@@ -284,6 +285,55 @@ func TestContractorBecomesEmployeeKeepsTheAccount(t *testing.T) {
 	run = e.run()
 	eq(t, "no disable", run.Counters["planned_disable"], 0)
 	eq(t, "still enabled", e.user("E1").Enabled, true)
+}
+
+func TestCorrelationNeverOffersAccountsOfAFailedSource(t *testing.T) {
+	e := newEnv(t)
+	e.tweak(func(s *model.Settings) { s.Approval.Create = "auto" })
+	other := e.csv + ".contractors"
+	e.must(writeFile(other, csvHeader+"\n"+row("C1", "Jane", "Doe", "Marketing", "Contractor", "A", "")+"\n"))
+	e.must(e.st.CreateSource(e.ctx, model.Source{ID: "src2", Name: "Contractors", Type: "csv", Enabled: true, CreatedAt: e.clock, UpdatedAt: e.clock,
+		Options: model.SourceOptions{ExternalIDField: "EmployeeID"}, Config: map[string]any{"path": other}}))
+	e.writeCSV(row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
+	e.run()
+	contractor := e.user("C1")
+	e.fake.Mutate("C1", func(u *ad.FakeUser) { u.Attrs["department"] = "Marketing" })
+
+	// The contractor source fails while HR lists Jane as an employee: her account is a full match, but whether it is
+	// still the contractor's is unknown this run, so it is neither linked nor proposed.
+	e.tweak(func(s *model.Settings) { s.Approval.Create = "manual" })
+	e.must(os.Remove(other))
+	e.correlation(nil)
+	e.writeCSV(row("E1", "Jane", "Doe", "Marketing", "Designer", "A", ""), row("E2", "Bob", "Smith", "Engineering", "Developer", "A", ""))
+	run := e.run()
+	eq(t, "source failed", run.Counters["source_errors"], 1)
+	eq(t, "no link planned", run.Counters["planned_link"], 0)
+	eq(t, "the account still belongs to the contractor", e.user("C1").GUID, contractor.GUID)
+	eq(t, "not reported as matched to nobody", run.Counters["uncorrelated_accounts"], 0)
+	for _, c := range e.changes("", model.ChangeLink) {
+		t.Errorf("no link may offer the account: %+v", c.Payload.Link)
+	}
+
+	// Back again: the account is offered as the contractor's, so linking retires that record.
+	e.must(writeFile(other, csvHeader+"\n"+row("C1", "Jane", "Doe", "Marketing", "Contractor", "A", "")+"\n"))
+	e.run()
+	links := e.changes("", model.ChangeLink)
+	if len(links) != 1 || links[0].Payload.Link.Candidates[0].IdentityID != e.identityIn("src2", "C1").ID {
+		t.Fatalf("the link names the current owner: %+v", links)
+	}
+}
+
+func (e *env) identityIn(src, ext string) model.Identity {
+	e.t.Helper()
+	list, err := e.st.ListIdentitiesBySource(e.ctx, src)
+	e.must(err)
+	for _, i := range list {
+		if i.ExternalID == ext {
+			return i
+		}
+	}
+	e.t.Fatalf("identity %s/%s not found", src, ext)
+	return model.Identity{}
 }
 
 func TestManualSourceEndDateTerminates(t *testing.T) {

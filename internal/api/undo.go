@@ -204,7 +204,19 @@ func (s *Server) handlePinManual(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleManaged(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Engine.Managed(r.Context(), r.PathValue("id"), r.URL.Query().Get("refresh") == "1")
+	// refresh=1 runs a fresh AD snapshot (PowerShell); viewers get the cached one.
+	refresh := r.URL.Query().Get("refresh") == "1" && roleRank[principal(r).User.Role] >= roleRank[model.RoleApprover]
+	if !refresh {
+		// The engine's snapshot cache is shared but not single-flight: when it is cold or stale, every caller would
+		// read AD. One at a time here, so the first read fills the cache and the others are answered from it.
+		select {
+		case s.managedGate <- struct{}{}:
+			defer func() { <-s.managedGate }()
+		case <-r.Context().Done():
+			return
+		}
+	}
+	v, err := s.Engine.Managed(r.Context(), r.PathValue("id"), refresh)
 	if err != nil {
 		s.fail(w, r, err)
 		return

@@ -24,7 +24,8 @@
     checked before any change; a mismatch fails the item with error "drift: <each difference>" and nothing is changed
     ("force": true skips the check, with a WARN). Applied and would results carry "before": {enabled, dn, attributes (the
     old value of every attribute the item changed, null = was empty), groupsAdded, groupsRemoved (DNs actually added /
-    removed, not no-ops)} - what the engine needs to build the inverse.
+    removed, not no-ops)} - what the engine needs to build the inverse. A failed item that wrote something before it
+    failed carries "before" too, naming only the writes that completed.
 
     Response: {"ok":true,"dryRun":false,"results":[{"changeId","externalId","status":"applied|would|skipped|failed",
     "message","objectGuid","dn","sam","upn","error","before"}],"summary":{"total","applied","would","skipped","failed"}}
@@ -126,6 +127,7 @@ try{
         $user = $target.User
         $done = [System.Collections.Generic.List[string]]::new()
         $result = $null
+        $before = $null
 
         try{
             if ($target.Status -ne 'Found'){
@@ -207,7 +209,13 @@ try{
             Write-IDLLog "  Stack: $($_.ScriptStackTrace)" 'DEBUG'
             $userFields = Get-IDLUserFields -User $user
             $message = (($done.Count -gt 0) ? ('failed after: ' + ($done -join '; ')) : ('failed'))
-            $result = New-IDLResult -ChangeId $changeId -ExternalId $externalId -Status failed -Message $message -ErrorText $errorText @userFields
+            # What the item wrote before it failed (only completed writes are recorded), so that part can be undone.
+            $partial = $null
+            if (($null -ne $before) -and (($before.attributes.Count + $before.groupsAdded.Count + $before.groupsRemoved.Count) -gt 0)){
+                $partial = $before
+            }
+
+            $result = New-IDLResult -ChangeId $changeId -ExternalId $externalId -Status failed -Message $message -ErrorText $errorText -Before $partial @userFields
             Add-IDLReportRow -Action 'SetUser' -Result 'Failed' -Identity $externalId -ObjectIdOrDN ([string]$userFields['Dn']) -Details $message -ErrorText $errorText
         }
 

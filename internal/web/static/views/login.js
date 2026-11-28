@@ -3,6 +3,7 @@
 import { login, signInOptions } from '../api.js';
 import { h, replaceContent, field, notice } from '../ui.js';
 import { productName, brandLogo } from '../brand.js';
+import { appearanceControl } from '../appearance.js';
 
 export function renderLogin(root, { message, onSuccess }) {
   const error = h('div', { class: 'login-error', 'aria-live': 'assertive' });
@@ -41,6 +42,7 @@ export function renderLogin(root, { message, onSuccess }) {
   submit);
 
   replaceContent(root, h('div', { class: 'login-wrap', 'data-view': 'login' },
+    h('div', { class: 'login-tools' }, appearanceControl()),
     h('div', { class: 'card login-card' },
       brandLogo('login-logo', { decorative: true }),
       h('h1', { 'data-test': 'login-title' }, productName()),
@@ -58,7 +60,7 @@ export function renderLogin(root, { message, onSuccess }) {
     // A full-page navigation: the server redirects to Entra ID and back.
     replaceContent(sso,
       h('a', { class: 'btn btn-primary btn-block', href: '/api/auth/oidc/start', 'data-test': 'login-oidc' }, oidc.label || 'Sign in with Microsoft'),
-      h('p', { class: 'login-divider muted small' }, `or use a ${productName()} account`));
+      h('p', { class: 'login-divider muted small' }, `or use your ${productName()} account`));
     sso.hidden = false;
     submit.classList.remove('btn-primary');
     if (opts.local_login === 'admins_only') {

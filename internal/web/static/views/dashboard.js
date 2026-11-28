@@ -39,10 +39,12 @@ export async function render(root, ctx) {
     });
   }
 
-  async function load() {
+  // background: the timer's refresh, which must not keep the session alive.
+  async function load(background = false) {
+    const get = background ? api.poll : api.get;
     let status;
     try {
-      status = await api.get('/status');
+      status = await get('/status');
     }
     catch (e) {
       replaceContent(body, errorBox(e));
@@ -51,7 +53,7 @@ export async function render(root, ctx) {
     let sources = [];
     let sourcesError = null;
     try {
-      sources = listItems(await api.get('/sources', { limit: 500 }));
+      sources = listItems(await get('/sources', { limit: 500 }));
     }
     catch (e) {
       sourcesError = e;
@@ -109,7 +111,7 @@ export async function render(root, ctx) {
     else {
       parts.push(
         h('p', null, pill(last.status), ' ', h('a', { href: `#/runs/${encodeURIComponent(last.id)}` }, fmtTime(last.started_at)),
-          last.finished_at ? h('span', { class: 'muted' }, ` - took ${fmtDuration(last.started_at, last.finished_at)}`) : null),
+          last.finished_at ? h('span', { class: 'muted' }, ` · took ${fmtDuration(last.started_at, last.finished_at)}`) : null),
         last.error ? h('p', { class: 'notice notice-error' }, last.error) : null,
         counterGrid(last.counters));
     }
@@ -136,10 +138,10 @@ export async function render(root, ctx) {
         modeCard(status), schedulerCard(status), pendingCard(status)),
       h('div', { class: 'grid grid-cards' }, runCard(status)),
       sourcesCard(sources, sourcesError),
-      h('p', { class: 'muted small' }, `IDLifecycle ${status.version || ''} - database: ${status.db_driver || 'unknown'}`));
+      h('p', { class: 'muted small' }, `IDLifecycle ${status.version || ''} · database: ${status.db_driver || 'unknown'}`));
   }
 
   await load();
-  const timer = setInterval(load, 15000);
+  const timer = setInterval(() => load(true), 15000);
   return () => clearInterval(timer);
 }

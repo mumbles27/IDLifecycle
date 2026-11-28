@@ -141,13 +141,22 @@ go run ./cmd/idl-mockui            # prints two URLs on http://127.0.0.1:8099
 ```
 
 * **Mock console:** `/mock/mock.html?autologin=admin#/dashboard`. Every page works against `mock-api.js`, an in-browser
-  API with sample people, changes, runs and settings. Sign in as `admin` / `admin-pass` or `approver1` /
-  `approver-pass` to see the other roles. Changes live only in that browser tab; reload to start over.
+  API with sample people, changes, runs and settings. Sign in as `admin` / `admin-pass`, `approver1` /
+  `approver-pass` or `viewer1` / `viewer-pass` (read only) to see the other roles. Changes live only in that browser
+  tab; reload to start over.
+* **Optional states:** add a switch to the page address to see a case the sample data does not show, for example
+  `/mock/mock.html?autologin=admin&run=running#/runs/run3`. `entra=1` (Entra ID sign-in and Entra ID users),
+  `run=running` (a sync in progress), `impact=busy`, `audit=tampered` (Verify integrity fails), `ous=error` or
+  `ous=none` (OU picker), `mapping=broken` (a template error), `manual=disabled`, and `empty=tables,matching`. The
+  list with what each one shows is at the top of `internal/web/testdata/mock/mock-boot.js`. Without a switch the
+  sample data stays as it is.
 * **Mock selftest:** `/mock/mock-selftest.html?user=admin&pass=admin-pass` clicks through the console and prints `PASS`
   or the failing step.
 
-The same selftest runs against the **real** server inside `go test ./internal/app`. A few selftest steps (field mapper,
-Entra ID sign-in mask, history filter) need the real API and fail against the mock; that is expected.
+The same selftest runs against the **real** server inside `go test ./internal/app`. Against the mock every step runs
+and passes, none is skipped: the mock checks roles, masks secrets and validates like the server, and the selftest page
+loads the fixtures the real E2E server seeds (the `seed` csv source and its Title mapping). If a step fails only
+against the mock, the mock has drifted from the API; fix the mock, not the step.
 
 Use `-port` to change the port. It listens on the loopback address only and is not part of the release build.
 

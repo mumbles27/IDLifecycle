@@ -1,6 +1,10 @@
 // mock-api.js - in-memory stand-in for the IDLifecycle HTTP API (docs/ARCHITECTURE.md section 7).
 // Importing this module replaces window.fetch for URLs under /api/. It exists only so the UI can be
 // exercised (headless Edge) before/without the Go backend. Not part of the product.
+//
+// Sign-ins: admin / admin-pass, approver1 / approver-pass, viewer1 / viewer-pass (read only).
+// Optional states for screenshots and reviews are switched on from the page URL; see applySwitches() and
+// mock-boot.js. The selftest page adds the fixtures of the real E2E server (selftestFixtures()).
 
 const now = () => new Date().toISOString();
 const ago = (mins) => new Date(Date.now() - mins * 60000).toISOString();
@@ -12,6 +16,7 @@ export const db = {
   users: [
     { id: 'u1', username: 'admin', role: 'admin', disabled: false, created_at: ago(9000), last_login_at: ago(5), password: 'admin-pass' },
     { id: 'u2', username: 'approver1', role: 'approver', disabled: false, created_at: ago(8000), last_login_at: ago(500), password: 'approver-pass' },
+    { id: 'u3', username: 'viewer1', role: 'viewer', disabled: false, created_at: ago(7000), last_login_at: ago(1500), password: 'viewer-pass' },
   ],
   session: null,
   sources: [
@@ -54,6 +59,14 @@ export const db = {
       smtp: { host: 'smtp.office365.com', port: 587, security: 'starttls', auth: 'oauth2', username: '', password: '' },
       oauth: { tenant_id: 'corp.onmicrosoft.com', client_id: '00000000-0000-0000-0000-000000000001', client_secret: '********' },
       events: { run_failed: true, approvals_pending: true, changes_failed: true, threshold: true, run_summary: false, identity_issues: true },
+    },
+    // Like model.DefaultSettings: password sign-in for everyone, Entra ID sign-in off.
+    auth: {
+      local_login: 'all',
+      oidc: {
+        enabled: false, tenant_id: '', client_id: '', client_secret: '', redirect_url: '', button_label: 'Sign in with Microsoft',
+        admin_values: ['IDLifecycle.Admin'], approver_values: ['IDLifecycle.Approver'], viewer_values: ['IDLifecycle.Viewer'],
+      },
     },
   },
   changes: [],
@@ -1138,6 +1151,10 @@ function identityRoutes(method, path, body) {
   }
   if (method === 'GET' && path === '/correlation/report') {
     need('viewer');
+    if (sw.empty.has('matching')) {
+      // No sync has written a report yet (a fresh install). The server sends Go's zero time then, not null.
+      return { run_id: '', generated_at: '0001-01-01T00:00:00Z', enabled: !!(db.settings.correlation && db.settings.correlation.enabled), unmatched_people: 0, uncorrelated: [], verify: [], needs_name: [] };
+    }
     const ignore = (db.settings.correlation && db.settings.correlation.ignore_accounts) || [];
     const ignored = (sam) => ignore.some((p) => new RegExp(`^${String(p).replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')}$`, 'i').test(sam));
     return { ...db.report, enabled: !!(db.settings.correlation && db.settings.correlation.enabled), uncorrelated: db.report.uncorrelated.filter((a) => !ignored(a.sam)) };
@@ -1170,12 +1187,26 @@ function identityRoutes(method, path, body) {
     if (rest === '/preview' && method === 'POST') {
       need('approver');
       checkAttrs(body.attrs);
+      // Like engine.PreviewPerson: the conflicts of the first candidate, and the first candidate that is free. Names are
+      // taken in AD (Alex Kim, Jane Doe) and by the creates waiting in Approvals (the same two).
       const n = namesFor(body.attrs);
       const dept = body.attrs.Department;
+      const max = Number(db.settings.naming.max_candidates) || 9;
+      const cands = [n, ...Array.from({ length: max - 1 }, (_, i) => {
+        const s = String(i + 2);
+        return { sam: `${n.sam}${s}`.slice(0, 20), upn: n.upn.replace('@', `${s}@`), cn: `${n.cn} ${s}`, mail: n.mail.replace('@', `${s}@`) };
+      })];
+      const planned = (c) => db.changes.filter((x) => x.status === 'pending' && x.type === 'create' && x.identity_id).map((x) => {
+        const id = db.identities.find((i) => i.id === x.identity_id);
+        const other = id ? namesFor(id.attrs) : null;
+        return other && other.sam === c.sam ? { field: 'sam', value: c.sam, with: x.display } : null;
+      }).filter(Boolean);
+      const conflictsOf = (c) => [...takenNames(['sam', 'upn', 'mail', 'cn'].map((f) => ({ field: f, value: c[f] }))), ...planned(c)];
+      const free = cands.find((c) => conflictsOf(c).length === 0);
       return {
-        names: n, ou: dept === 'Sales' ? '' : `OU=${dept},OU=Staff,DC=corp,DC=example,DC=com`,
-        ou_reason: dept === 'Sales' ? 'no OU placement rule for "Sales"' : `OU placement rule for "${dept}"`,
-        conflicts: takenNames([{ field: 'sam', value: n.sam }, { field: 'upn', value: n.upn }, { field: 'mail', value: n.mail }]), warnings: [],
+        names: free || n, needs_name: !free, ou: dept === 'Sales' ? '' : `OU=${dept},OU=Staff,DC=corp,DC=example,DC=com`,
+        ou_reason: dept === 'Sales' ? 'no OU placement rule for "Sales"' : `OU placement rule for "${dept}"`, needs_ou: dept === 'Sales',
+        conflicts: conflictsOf(n), warnings: [],
       };
     }
     if (rest === '/people' && method === 'POST') {
@@ -1573,6 +1604,77 @@ for (let i = 0; i < 30; i += 1) {
 db.audit.sort((x, y) => (x.ts < y.ts ? -1 : (x.ts > y.ts ? 1 : 0)));
 db.audit.forEach((a, i) => { a.seq = i + 1; });
 
+// ------------------------------------------------------------------ optional states (mock.html?...)
+
+// Read by the routes; set by applySwitches. The default sample data stays as it is without a switch.
+const sw = { empty: new Set(), impact: '', ous: '', runningUntil: 0, tamperedSeq: 0 };
+
+/** Turns on the optional states listed in mock-boot.js from the page's query string. */
+export function applySwitches(params) {
+  if (params.get('live') === '1') {
+    db.settings.engine.dry_run = false;
+  }
+  for (const e of String(params.get('empty') || '').split(',').map((s) => s.trim()).filter(Boolean)) {
+    sw.empty.add(e);
+  }
+  sw.impact = params.get('impact') || '';
+  sw.ous = params.get('ous') || '';
+  if (params.get('entra') === '1') {
+    // Entra ID sign-in on (password sign-in still open to everyone, so the mock users can sign in) and two people who
+    // signed in with it.
+    db.oidcSecret = 'mock-secret';
+    db.settings.auth = {
+      local_login: 'all',
+      oidc: {
+        ...db.settings.auth.oidc, enabled: true, tenant_id: '72f988bf-0000-4000-8000-00000000c0de', client_id: '3c1e5f4a-0000-4000-8000-000000000a11',
+        client_secret: MOCK_MASK, redirect_url: `${location.origin}/api/auth/oidc/callback`, button_label: 'Sign in with Contoso',
+      },
+    };
+    const tenant = db.settings.auth.oidc.tenant_id;
+    db.users.push(
+      { id: 'u4', username: 'dana.brooks@corp.example.com', role: 'approver', disabled: false, created_at: ago(6000), last_login_at: ago(90), auth_source: 'oidc', external_id: `${tenant}:5b0c2d1e-1111-4aaa-8bbb-000000000004` },
+      { id: 'u5', username: 'lee.quinn@corp.example.com', role: 'viewer', disabled: true, created_at: ago(5000), last_login_at: ago(4000), auth_source: 'oidc', external_id: `${tenant}:5b0c2d1e-2222-4aaa-8bbb-000000000005` },
+    );
+    audit('dana.brooks@corp.example.com', 'auth.login', 'user', 'u4', { remote: '10.0.0.31', method: 'oidc' });
+  }
+  if (params.get('run') === 'running') {
+    // A scheduled sync in progress: it counts people for a minute, then finishes (the run page refreshes itself).
+    sw.runningUntil = Date.now() + 60000;
+    db.runs.unshift({ id: 'run3', trigger: 'schedule', triggered_by: 'scheduler', started_at: ago(1), finished_at: null, status: 'running', counters: { total: 0 }, error: '' });
+    tickRunning();
+  }
+  if (params.get('audit') === 'tampered') {
+    // Someone edited a stored history row: its content no longer matches its hash.
+    const row = db.audit[Math.floor(db.audit.length / 2)];
+    row.detail = { ...row.detail, note: `${(row.detail && row.detail.note) || ''} (edited in the database)` };
+    sw.tamperedSeq = row.seq;
+  }
+  if (params.get('mapping') === 'broken') {
+    // Saved before a template function was removed: the server reports it, and refuses to save it again unchanged.
+    db.mappings.push({ id: 'm3', name: 'Office (broken)', target_attr: 'physicalDeliveryOfficeName', template: '{{ .Office | officeCode }}', mode: 'sync', on_empty: 'skip', value_type: 'string', enabled: true, sort_order: 30, description: 'Uses a function that no longer exists' });
+  }
+  if (params.get('manual') === 'disabled') {
+    db.sources.find((s) => s.id === 's2').enabled = false;
+  }
+}
+
+/** Moves the running run of ?run=running along; it finishes when its minute is up. */
+function tickRunning() {
+  const run = db.runs.find((r) => r.status === 'running');
+  if (!run) {
+    return;
+  }
+  const left = Math.max(0, sw.runningUntil - Date.now());
+  const total = Math.round(120 * (1 - left / 60000));
+  run.counters = { total, created: 0, updated: Math.floor(total / 30), unchanged: total - Math.floor(total / 30), pending: 0, failed: 0 };
+  if (left === 0) {
+    Object.assign(run, { status: 'ok', finished_at: now() });
+    run.counters = { total: 120, created: 0, updated: 4, disabled: 0, enabled: 0, deleted: 0, pending: 0, failed: 0, skipped: 0, unchanged: 116, source_errors: 0 };
+  }
+}
+
+const runningRun = () => db.runs.find((r) => r.status === 'running') || null;
+
 // ------------------------------------------------------------------ helpers
 
 class HttpError extends Error {
@@ -1622,6 +1724,50 @@ const SOURCE_TYPES = [
   },
 ];
 
+// What fetching a source returns, per source id (rows), or an error text like a failed fetch.
+const SOURCE_ROWS = {
+  s1: [
+    { EmployeeId: 'E1001', FirstName: 'Jane', LastName: 'Doe', Department: 'Finance', Status: 'A', ManagerID: 'E1002' },
+    { EmployeeId: 'E1002', FirstName: 'John', LastName: 'Smith', Department: 'IT', Status: 'A', ManagerID: '' },
+    { EmployeeId: 'E1003', FirstName: 'Terry', LastName: 'Left', Department: 'HR', Status: 'T', ManagerID: 'E1002' },
+  ],
+};
+
+/**
+ * The fixtures the selftest expects from the real E2E server (internal/app/e2e_test.go), for mock-selftest.html: the
+ * csv source "seed" (EmployeeID, FirstName, LastName, Title, LeaveDate) and its only mapping, Title. The sample
+ * mapping "Display name" would read LastName, which the field mapper step needs unmapped.
+ */
+export function selftestFixtures() {
+  const leaves = new Date(Date.now() + 20 * 86400000).toISOString().slice(0, 10);
+  SOURCE_ROWS.seed = [
+    ['E1', 'Jane', 'Doe', '', ''], ['E2', 'Bob', 'Smith', '', ''], ['E3', 'Carl', 'Name', '', ''], ['E5', 'Maria', 'Lopez', '', ''],
+    ['E7', 'Pat', 'Kent', 'Senior Analyst', ''], ['E8', 'Lee', 'Leaver', '', leaves], ['E9', 'Kim', 'Ray', 'Senior Clerk', ''],
+  ].map(([EmployeeID, FirstName, LastName, Title, LeaveDate]) => ({ EmployeeID, FirstName, LastName, Title, LeaveDate }));
+  db.sources.push({
+    id: 'seed', name: 'seed', type: 'csv', enabled: true,
+    options: { external_id_field: 'EmployeeID', status_field: '', terminated_values: [], missing_means_terminated: false, missing_grace_runs: 0, termination_date_field: 'LeaveDate' },
+    config: { path: 'C:\\e2e\\seed.csv', delimiter: ',' }, last_sync_at: ago(60), last_status: 'ok', last_error: '',
+  });
+  Object.assign(db.mappings.find((m) => m.id === 'm1'), { name: 'Title', target_attr: 'title', template: '{{ .Title }}', description: '' });
+}
+
+function sourceRows(src) {
+  if (SOURCE_ROWS[src.id]) {
+    return SOURCE_ROWS[src.id];
+  }
+  if (src.type === 'manual') {
+    // A manual source reads the people typed into the console, like sources.BuildFor with ListManualPeople.
+    return (db.manual || []).filter((p) => p.source_id === src.id)
+      .map((p) => ({ ExternalID: p.external_id, ...p.attrs, Status: p.ended ? 'Terminated' : 'Active', Source: 'manual' }));
+  }
+  const cfg = src.config || {};
+  if (src.type === 'csv') {
+    return `open ${cfg.path || '(no path)'}: The system cannot find the file specified.`;
+  }
+  return `GET ${cfg.base_url || '(no base URL)'}${cfg.path || ''}: dial tcp: lookup failed (the mock API reaches no HR system)`;
+}
+
 function paginate(items, params) {
   const limit = Math.min(Number(params.get('limit')) || 50, 500);
   const offset = Number(params.get('offset')) || 0;
@@ -1635,9 +1781,52 @@ function matchQ(obj, q) {
   return JSON.stringify(Object.values(obj)).toLowerCase().includes(q.toLowerCase());
 }
 
-const pubUser = (u) => ({ id: u.id, username: u.username, role: u.role, disabled: u.disabled, created_at: u.created_at, last_login_at: u.last_login_at });
+const pubUser = (u) => ({
+  id: u.id, username: u.username, role: u.role, disabled: u.disabled, created_at: u.created_at, last_login_at: u.last_login_at,
+  auth_source: u.auth_source || 'local', external_id: u.external_id || '',
+});
+
+// Functions the engine's templates know (engine funcmap plus Go's builtins and keywords).
+const TEMPLATE_FUNCS = new Set(['alnum', 'ascii', 'coalesce', 'default', 'digits', 'first', 'join', 'last', 'lower', 'regexFind', 'regexMatch',
+  'replace', 'split', 'substr', 'title', 'trim', 'upper', 'random', 'index', 'printf', 'print', 'len', 'eq', 'ne', 'lt', 'le', 'gt', 'ge', 'and',
+  'or', 'not', 'if', 'else', 'end', 'range', 'with', 'block', 'define', 'template', 'nil', 'true', 'false']);
+
+/** The parse error Go's text/template would give for t ("" when it parses), e.g. "template: preview:1: unclosed action". */
+function templateParseError(t, name = 'preview') {
+  const s = String(t || '');
+  let pos = 0;
+  for (;;) {
+    const open = s.indexOf('{{', pos);
+    if (open < 0) {
+      return '';
+    }
+    const line = s.slice(0, open).split('\n').length;
+    const close = s.indexOf('}}', open + 2);
+    if (close < 0) {
+      return `template: ${name}:${line}: unclosed action`;
+    }
+    const body = s.slice(open + 2, close).replace(/^-|-$/g, '').trim();
+    if (!body) {
+      return `template: ${name}:${line}: missing value for command`;
+    }
+    for (const seg of body.split('|')) {
+      const word = seg.trim().split(/\s+/)[0];
+      if (!word) {
+        return `template: ${name}:${line}: missing value for command`;
+      }
+      if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(word) && !TEMPLATE_FUNCS.has(word)) {
+        return `template: ${name}:${line}: function "${word}" not defined`;
+      }
+    }
+    pos = close + 2;
+  }
+}
 
 function applyTemplate(template, rec) {
+  const parseErr = templateParseError(template);
+  if (parseErr) {
+    throw new Error(parseErr);
+  }
   const call = (expr) => {
     const parts = expr.trim().split(/\s+/);
     const val = (tok) => {
@@ -1825,6 +2014,54 @@ const AD_GROUPS = [
   { sam: 'Domain Admins', name: 'Domain Admins', description: 'Designated administrators of the domain', category: 'security', scope: 'global', privileged: true },
 ].map((g) => ({ dn: `CN=${g.name},OU=Groups,DC=corp,DC=example,DC=com`, privileged: false, ...g }));
 
+// ---- AD OUs (GET /api/ad/ous, for the OU picker) and choosing the OU of a pending change
+const AD_OUS = [
+  'OU=Staff', 'OU=Finance,OU=Staff', 'OU=Accounts Payable,OU=Finance,OU=Staff', 'OU=IT,OU=Staff', 'OU=Helpdesk,OU=IT,OU=Staff',
+  'OU=Sales,OU=Staff', 'OU=EMEA,OU=Sales,OU=Staff', 'OU=Contractors', 'OU=Disabled', 'OU=Legal Hold,OU=Disabled', 'OU=Shared',
+].map((rdn) => ({ dn: `${rdn},DC=corp,DC=example,DC=com`, name: rdn.split(',')[0].slice(3) }));
+
+/** Like engine.SetChangeOU: a pending create gets the OU, an update or enable moves there. */
+function setChangeOU(id, b) {
+  const ou = String(b.ou || '').trim();
+  if (!ou.includes('=') || /[\r\n]/.test(ou)) {
+    throw new HttpError(400, 'invalid', `"${ou}" is not an OU distinguished name (OU=...,DC=...)`);
+  }
+  if (b.add_rule && db.session.user.role !== 'admin') {
+    throw new HttpError(403, 'forbidden', 'only administrators can add placement rules; choose the OU for this person only');
+  }
+  const c = db.changes.find((x) => x.id === id);
+  if (!c) {
+    throw new HttpError(404, 'not_found', 'Change not found.');
+  }
+  if (c.status !== 'pending' && c.status !== 'simulated') {
+    throw new HttpError(400, 'invalid', `the OU can only be changed while the change is pending (it is ${c.status})`);
+  }
+  const me = db.session.user.username;
+  const p = { ...c.payload };
+  if (c.type === 'create') {
+    p.ou = ou;
+  }
+  else if (c.type === 'update' || c.type === 'enable') {
+    const parent = String(p.dn || '').replace(/^[^,]*,/, '');
+    p.move_to = parent.toLowerCase() === ou.toLowerCase() ? '' : ou;
+  }
+  else {
+    throw new HttpError(400, 'invalid', `a ${c.type} change has no OU`);
+  }
+  p.needs_ou = false;
+  p.ou_reason = '';
+  c.payload = p;
+  const ident = db.identities.find((i) => i.id === c.identity_id);
+  const value = (ident && ident.attrs && ident.attrs.Department) || '';
+  if (b.add_rule && value) {
+    const pl = db.settings.placement || (db.settings.placement = { enabled: true, field: 'Department', rules: [] });
+    pl.rules = (pl.rules || []).filter((r) => String(r.match).toLowerCase() !== value.toLowerCase()).concat([{ match: value, ou }]);
+  }
+  c.summary = [`OU chosen by ${me}: ${ou}`, ...(c.summary || []).filter((l) => !/^(Choose an OU:|WAITING for an OU|OU chosen by )/.test(l))];
+  audit(me, 'change.set_ou', 'change', c.id, { ou, add_rule: Boolean(b.add_rule) });
+  return c;
+}
+
 function adGroups(params) {
   const q = String(params.get('q') || '').trim();
   if (q.length < 2) {
@@ -1896,7 +2133,7 @@ function cloudTest(body) {
   const signIn = Boolean(c.tenant_id) && guid.test(c.client_id || '') && secretOk;
   checks.push({ name: 'token', ok: signIn, detail: signIn ? 'Signed in as the app.' : 'AADSTS700016: application not found in the directory, or the credential is wrong.' });
   if (c.auth !== 'secret') {
-    checks.push({ name: 'certificate', ok: secretOk, detail: secretOk ? 'Found in LocalMachine\My, private key readable, CSP key, expires in 712 days.' : 'No certificate with this thumbprint in LocalMachine\My.' });
+    checks.push({ name: 'certificate', ok: secretOk, detail: secretOk ? 'Found in LocalMachine\\My, private key readable, CSP key, expires in 712 days.' : 'No certificate with this thumbprint in LocalMachine\\My.' });
   }
   checks.push({ name: 'graph_permissions', ok: signIn, detail: signIn ? 'GroupMember.ReadWrite.All, User.Read.All and Group.Read.All present.' : 'Not checked: no token.' });
   checks.push({ name: 'graph_read', ok: signIn, detail: signIn ? 'Read the organization "Contoso".' : 'Not checked: no token.' });
@@ -1907,6 +2144,31 @@ function cloudTest(body) {
   }
   audit(db.session.user.username, 'cloud.test', 'settings', 'cloud', { ok: checks.every((k) => k.ok) });
   return { ok: checks.every((k) => k.ok), checks };
+}
+
+// Like the server's prepareAuth: the Entra ID sign-in secret is kept aside and only ever returned masked. A masked
+// or empty secret keeps the stored one for the same app registration; a new tenant or client ID drops it.
+function prepareAuth(doc) {
+  if (!doc.auth) {
+    doc.auth = JSON.parse(JSON.stringify(db.settings.auth || {}));
+  }
+  const o = doc.auth.oidc || (doc.auth.oidc = {});
+  const p = (db.settings.auth && db.settings.auth.oidc) || {};
+  const norm = (s) => String(s || '').trim().toLowerCase();
+  const sameApp = norm(o.tenant_id) === norm(p.tenant_id) && norm(o.client_id) === norm(p.client_id);
+  const v = o.client_secret || '';
+  let secret = v;
+  if (v === MOCK_MASK || v === '') {
+    if (db.oidcSecret && !sameApp && o.enabled) {
+      throw new HttpError(400, 'bad_request', 'auth.oidc.client_secret: the tenant or client ID changed; enter the client secret of the new app registration');
+    }
+    secret = sameApp ? (db.oidcSecret || '') : '';
+  }
+  if (o.enabled && !secret) {
+    throw new HttpError(400, 'bad_request', 'auth.oidc.client_secret is required to enable Entra ID sign-in');
+  }
+  db.oidcSecret = secret;
+  o.client_secret = secret ? MOCK_MASK : '';
 }
 
 /** "entra:<id>" -> "Entra: <name>" for plan lines; AD identities unchanged. */
@@ -2009,8 +2271,12 @@ function withRetention(plan, ident, policies) {
 }
 
 function impact(body) {
-  if (body.q === '__busy__') {
-    throw new HttpError(409, 'conflict', 'A preview or sync is already running.');
+  // Like the server: one preview at a time (?impact=busy, or the search word __busy__), and none during a sync.
+  if (body.q === '__busy__' || sw.impact === 'busy') {
+    throw new HttpError(409, 'busy', 'an impact preview is already running');
+  }
+  if (runningRun()) {
+    throw new HttpError(409, 'running', 'a sync is running; preview again when it has finished');
   }
   const baseCfg = { roles: db.roles, mappings: db.mappings, settings: db.settings };
   const retentionOn = Array.isArray(body.retention_policies);
@@ -2119,6 +2385,7 @@ function decide(change, to, actor, note) {
 
 function route(method, path, params, body) {
   let m;
+  tickRunning();
   refreshRetention();
   const retOut = retentionRoutes(method, path, params, body);
   if (retOut !== undefined) {
@@ -2133,22 +2400,51 @@ function route(method, path, params, body) {
     return undoOut;
   }
   if (method === 'POST' && path === '/auth/login') {
-    const u = db.users.find((x) => x.username === body.username && x.password === body.password && !x.disabled);
+    // Entra ID accounts have no password here, like the server.
+    const u = db.users.find((x) => x.username === body.username && x.password === body.password && !x.disabled && x.auth_source !== 'oidc');
     if (!u) {
       throw new HttpError(401, 'invalid_credentials', 'Invalid username or password.');
     }
+    const auth = db.settings.auth || {};
+    if (auth.local_login === 'admins_only' && u.role !== 'admin') {
+      throw new HttpError(403, 'local_login_restricted', `password sign-in is limited to administrators; use ${(auth.oidc && auth.oidc.button_label) || 'Sign in with Microsoft'}`);
+    }
     db.session = { user: u, csrf: newId('csrf') };
     u.last_login_at = now();
-    return { user: { id: u.id, username: u.username, role: u.role }, csrf_token: db.session.csrf };
+    return { user: { id: u.id, username: u.username, role: u.role, auth_source: u.auth_source || 'local' }, csrf_token: db.session.csrf };
   }
   if (path === '/auth/me') {
     need('viewer');
     const u = db.session.user;
-    return { user: { id: u.id, username: u.username, role: u.role }, csrf_token: db.session.csrf };
+    return { user: { id: u.id, username: u.username, role: u.role, auth_source: u.auth_source || 'local' }, csrf_token: db.session.csrf };
   }
   if (method === 'POST' && path === '/auth/logout') {
     db.session = null;
     return {};
+  }
+  if (method === 'GET' && path === '/auth/providers') {
+    // Public, like the server: only whether Entra ID sign-in is ready, and the button label.
+    const a = db.settings.auth || { oidc: {} };
+    const o = a.oidc || {};
+    return { local_login: a.local_login || 'all', oidc: { enabled: Boolean(o.enabled && o.tenant_id && o.client_id && o.redirect_url && db.oidcSecret), label: o.button_label || '' } };
+  }
+  if (method === 'POST' && path === '/auth/oidc/test') {
+    need('admin');
+    const o = (body.auth && body.auth.oidc) || {};
+    const guid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const secret = o.client_secret === MOCK_MASK || !o.client_secret ? db.oidcSecret : o.client_secret;
+    let error = '';
+    if (!guid.test(o.tenant_id || '') || !guid.test(o.client_id || '')) {
+      error = 'the tenant ID and client ID must be GUIDs';
+    }
+    else if (!secret) {
+      error = 'enter the client secret';
+    }
+    else if (secret === 'wrong') {
+      error = 'AADSTS7000215: Invalid client secret provided.';
+    }
+    audit(db.session.user.username, 'auth.oidc_test', 'settings', 'auth', { ok: !error });
+    return { ok: !error, error };
   }
   if (method === 'POST' && path === '/auth/password') {
     need('viewer');
@@ -2163,7 +2459,7 @@ function route(method, path, params, body) {
     return {
       version: '0.0-mock', db_driver: 'sqlite', mode: db.settings.engine.dry_run ? 'dry_run' : 'live',
       scheduler: { enabled: db.settings.schedule.enabled, next_run: new Date(Date.now() + 25 * 60000).toISOString() },
-      running_run: null, pending_changes: db.changes.filter((c) => c.status === 'pending').length, last_run: db.runs[0],
+      running_run: runningRun(), pending_changes: db.changes.filter((c) => c.status === 'pending').length, last_run: db.runs[0],
     };
   }
   if (path === '/source-types') {
@@ -2265,10 +2561,22 @@ function route(method, path, params, body) {
       ],
     };
   }
-  const mapBuild = (b) => ({
-    name: b.name, target_attr: b.target_attr, template: b.template, mode: b.mode, on_empty: b.on_empty, value_type: b.value_type,
-    enabled: b.enabled, sort_order: b.sort_order, description: b.description || '',
-  });
+  const mapBuild = (b) => {
+    // Like the server: a template that does not parse, or a second enabled mapping for one attribute, is refused.
+    const tplErr = templateParseError(b.template, 'mapping');
+    if (tplErr) {
+      throw new HttpError(400, 'bad_request', tplErr);
+    }
+    const selfId = (path.match(/^\/mappings\/([^/]+)$/) || [])[1];
+    const other = b.enabled && db.mappings.find((x) => x.id !== selfId && x.enabled && String(x.target_attr).toLowerCase() === String(b.target_attr || '').trim().toLowerCase());
+    if (other) {
+      throw new HttpError(400, 'bad_request', `mapping "${other.name}" already writes ${other.target_attr}; disable or edit it instead (two enabled mappings for one attribute would fight each other)`);
+    }
+    return {
+      name: b.name, target_attr: b.target_attr, template: b.template, mode: b.mode, on_empty: b.on_empty, value_type: b.value_type,
+      enabled: b.enabled, sort_order: b.sort_order, description: b.description || '',
+    };
+  };
   r = crud('mappings', () => db.mappings, 'admin', mapBuild);
   if (r !== undefined) {
     return r;
@@ -2287,10 +2595,17 @@ function route(method, path, params, body) {
     need('admin');
     // Rough stand-in for engine.TemplateFields: .Name and index . "key".
     const tplFields = (t) => [...new Set([...String(t || '').matchAll(/\.([A-Za-z_][A-Za-z0-9_]*)|index \. "([^"]+)"/g)].map((m) => m[1] || m[2]))].sort();
+    // Like engine.FieldReferences: a template that does not parse is reported with its error.
+    const tplErr = (t) => templateParseError(t, 'mapping').replace(/^template: /, '');
+    const roleErr = (r) => {
+      const g = ((r.grants && r.grants.attributes) || []).find((x) => tplErr(x.template));
+      return g ? `${g.target_attr}: ${tplErr(g.template)}` : '';
+    };
+    const withErr = (ref, err) => (err ? { ...ref, error: err } : ref);
     const refs = () => [
-      ...db.mappings.map((m) => ({ kind: 'mapping', id: m.id, name: m.name, target_attr: m.target_attr, enabled: m.enabled, fields: tplFields(m.template), dynamic: false })),
-      ...db.roles.map((r) => ({ kind: 'role', id: r.id, name: r.name, enabled: r.enabled, dynamic: false,
-        fields: [...new Set([...(r.conditions || []).map((c) => c.attr), ...((r.grants && r.grants.attributes) || []).flatMap((g) => tplFields(g.template))])].sort() })),
+      ...db.mappings.map((m) => withErr({ kind: 'mapping', id: m.id, name: m.name, target_attr: m.target_attr, enabled: m.enabled, fields: tplFields(m.template), dynamic: false }, tplErr(m.template))),
+      ...db.roles.map((r) => withErr({ kind: 'role', id: r.id, name: r.name, enabled: r.enabled, dynamic: false,
+        fields: [...new Set([...(r.conditions || []).map((c) => c.attr).filter(Boolean), ...((r.grants && r.grants.attributes) || []).flatMap((g) => tplFields(g.template))])].sort() }, roleErr(r))),
     ];
     if (method === 'GET' && path === '/mapper/references') {
       return { references: refs() };
@@ -2309,17 +2624,65 @@ function route(method, path, params, body) {
     }
     const m = /^\/mapper\/sources\/([^/]+)\/fields$/.exec(path);
     if (method === 'POST' && m) {
-      const rows = [
-        { EmployeeId: 'E1001', FirstName: 'Jane', LastName: 'Doe', Department: 'Finance', Status: 'A', ManagerID: 'E1002' },
-        { EmployeeId: 'E1002', FirstName: 'John', LastName: 'Smith', Department: 'IT', Status: 'A', ManagerID: '' },
-        { EmployeeId: 'E1003', FirstName: 'Terry', LastName: 'Left', Department: 'HR', Status: 'T', ManagerID: 'E1002' },
-      ];
-      const names = Object.keys(rows[0]).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
-      const fields = names.map((n) => ({
-        name: n, filled: rows.filter((r) => r[n]).length, samples: [...new Set(rows.map((r) => r[n]).filter(Boolean))].slice(0, 3), used_by: [],
-        role: n === 'EmployeeId' ? 'external_id' : (n === 'Status' ? 'status' : undefined),
-      }));
-      return { ok: true, error: '', count: rows.length, id_field: 'EmployeeId', status_field: 'Status', fields, references: refs().map((r) => ({ ...r, missing: [], suggestions: {} })) };
+      // Like handleSourceFields: fetch the source once, then fill counts, samples, roles and the missing fields of each reference.
+      const src = db.sources.find((s) => s.id === m[1]);
+      if (!src) {
+        throw new HttpError(404, 'not_found', 'Source not found.');
+      }
+      const opts = src.options || {};
+      const res = { ok: false, error: '', count: 0, id_field: opts.external_id_field || '', status_field: opts.status_field || '', fields: [], references: [] };
+      const rows = sourceRows(src);
+      if (typeof rows === 'string') {
+        res.error = rows;
+        return res;
+      }
+      const byName = new Map();
+      for (const row of rows) {
+        for (const [k, raw] of Object.entries(row)) {
+          if (!byName.has(k)) {
+            byName.set(k, { name: k, filled: 0, samples: [], used_by: [] });
+          }
+          const f = byName.get(k);
+          const v = String(raw === undefined || raw === null ? '' : raw).trim();
+          if (v) {
+            f.filled += 1;
+            if (f.samples.length < 3 && !f.samples.includes(v)) {
+              f.samples.push(v);
+            }
+          }
+        }
+      }
+      if (byName.has(opts.external_id_field)) {
+        byName.get(opts.external_id_field).role = 'external_id';
+      }
+      if (byName.has(opts.status_field) && !byName.get(opts.status_field).role) {
+        byName.get(opts.status_field).role = 'status';
+      }
+      const lower = new Map([...byName.keys()].map((k) => [k.toLowerCase(), k]));
+      res.references = refs().map((ref) => {
+        const st = { ...ref, missing: [], suggestions: {} };
+        for (const name of ref.fields) {
+          const f = byName.get(name);
+          if (!f) {
+            st.missing.push(name);
+            if (lower.has(name.toLowerCase())) {
+              st.suggestions[name] = lower.get(name.toLowerCase());
+            }
+            continue;
+          }
+          f.used_by.push({ kind: ref.kind, id: ref.id, name: ref.name, target_attr: ref.target_attr, enabled: ref.enabled, fields: [] });
+        }
+        return st;
+      });
+      res.fields = [...byName.values()].sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
+      res.ok = true;
+      res.count = rows.length;
+      if (rows.length === 0) {
+        res.ok = false;
+        res.error = 'the source returned no records, so it has no fields to show';
+      }
+      audit(db.session.user.username, 'source.fields', 'source', src.id, { ok: res.ok, count: rows.length });
+      return res;
     }
   }
   if (method === 'POST' && path === '/templates/preview') {
@@ -2339,6 +2702,18 @@ function route(method, path, params, body) {
   if (method === 'GET' && path === '/ad/groups') {
     need('admin');
     return adGroups(params);
+  }
+  if (method === 'GET' && path === '/ad/ous') {
+    need('approver');
+    // ?ous=error: AD cannot be read; ?ous=none: the search bases hold no OUs. Both answer 200, like the server.
+    if (sw.ous === 'error') {
+      return { ous: [], error: 'reading OUs from AD failed: Get-IDLOUs: Unable to contact the server. This may be because this server does not exist, it is currently down, or it does not have the Active Directory Web Services running.' };
+    }
+    return { ous: sw.ous === 'none' ? [] : AD_OUS, read_at: ago(params.get('refresh') === '1' ? 0 : 12) };
+  }
+  if ((m = path.match(/^\/changes\/([^/]+)\/ou$/)) && method === 'POST') {
+    need('approver');
+    return setChangeOU(m[1], body || {});
   }
   if (method === 'GET' && path === '/cloud/groups') {
     need('admin');
@@ -2366,6 +2741,7 @@ function route(method, path, params, body) {
     if (method === 'PUT') {
       need('admin');
       const oldSettings = JSON.parse(JSON.stringify(db.settings));
+      prepareAuth(body);
       db.settings = body;
       const settingsChanges = fieldChanges(oldSettings, body);
       // Like the server: a cloud client secret is kept aside and only ever returned masked.
@@ -2439,6 +2815,9 @@ function route(method, path, params, body) {
   }
   if (method === 'POST' && path === '/runs') {
     need('admin');
+    if (runningRun()) {
+      throw new HttpError(409, 'running', 'a sync run is already in progress');
+    }
     const run = { id: newId('run'), trigger: 'manual', triggered_by: db.session.user.username, started_at: now(), finished_at: now(), status: 'ok', counters: { total: 120, created: 0, updated: 0, unchanged: 120 }, error: '' };
     db.runs.unshift(run);
     return { id: run.id };
@@ -2484,6 +2863,11 @@ function route(method, path, params, body) {
   }
   if (method === 'GET' && path === '/audit/verify') {
     need('viewer');
+    // Like Store.VerifyAudit: walks the chain in order and stops at the first row whose content does not match its hash.
+    const bad = db.audit.findIndex((a) => a.seq === sw.tamperedSeq);
+    if (bad >= 0) {
+      return { ok: false, checked: bad + 1, first_bad_seq: db.audit[bad].seq, reason: 'entry content does not match its hash' };
+    }
     return { ok: true, checked: db.audit.length, first_bad_seq: 0 };
   }
   if (method === 'GET' && path === '/audit') {
@@ -2527,15 +2911,17 @@ function route(method, path, params, body) {
   }
   if (method === 'GET' && path === '/tables') {
     need('viewer');
-    return ['sync_runs', 'changes', 'identities', 'audit_log'];
+    return { items: ['sync_runs', 'changes', 'identities', 'audit_log'] };
   }
   if ((m = path.match(/^\/tables\/([^/]+)$/)) && method === 'GET') {
     need('viewer');
-    const src = { sync_runs: db.runs, changes: db.changes, identities: db.identities, audit_log: db.audit }[m[1]];
-    if (!src) {
+    const all = { sync_runs: db.runs, changes: db.changes, identities: db.identities, audit_log: db.audit }[m[1]];
+    if (!all) {
       throw new HttpError(404, 'not_found', 'Unknown table.');
     }
-    const columns = src.length ? Object.keys(src[0]) : [];
+    // ?empty=tables: a fresh database; the columns are still known, like the server's table definitions.
+    const src = sw.empty.has('tables') ? [] : all;
+    const columns = all.length ? Object.keys(all[0]) : [];
     const rows = src.filter((o) => matchQ(o, params.get('q'))).map((o) => columns.map((c) => o[c]));
     const p = paginate(rows, params);
     return { name: m[1], columns, rows: p.items, total: p.total };

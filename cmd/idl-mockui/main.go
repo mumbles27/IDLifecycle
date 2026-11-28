@@ -42,7 +42,8 @@ func main() {
 	base := "http://" + ln.Addr().String()
 	fmt.Printf("Mock console:   %s/mock/mock.html?autologin=admin#/dashboard\n", base)
 	fmt.Printf("Mock selftest:  %s/mock/mock-selftest.html?user=admin&pass=admin-pass\n", base)
-	fmt.Println("Mock sign-ins: admin / admin-pass, approver1 / approver-pass (see mock-api.js). Ctrl+C to stop.")
+	fmt.Println("Mock sign-ins: admin / admin-pass, approver1 / approver-pass, viewer1 / viewer-pass (read only; see mock-api.js).")
+	fmt.Println("Optional states (run=running, audit=tampered, empty=tables,matching, ...) are listed in mock-boot.js. Ctrl+C to stop.")
 	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: time.Minute, WriteTimeout: time.Minute, IdleTimeout: 2 * time.Minute}
 	if err := srv.Serve(ln); err != nil {
 		fmt.Fprintln(os.Stderr, err)

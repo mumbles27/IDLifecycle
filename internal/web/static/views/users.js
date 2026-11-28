@@ -34,8 +34,8 @@ export async function render(root, ctx) {
       { label: 'Role', render: (u) => pill(u.role) },
       { label: 'Sign-in', render: (u) => (u.auth_source === 'oidc' ? h('span', { 'data-test': 'user-source', title: 'Name and role come from Entra ID' }, 'Entra ID') : h('span', { class: 'muted', 'data-test': 'user-source' }, 'Password')) },
       { label: 'Status', render: (u) => pill(u.disabled ? 'disabled' : 'active') },
-      { label: 'Created', render: (u) => fmtTime(u.created_at) },
-      { label: 'Last login', render: (u) => fmtTime(u.last_login_at) },
+      { label: 'Created', className: 'col-time', render: (u) => fmtTime(u.created_at) },
+      { label: 'Last login', className: 'col-time', render: (u) => fmtTime(u.last_login_at) },
       {
         label: 'Actions',
         className: 'col-actions',

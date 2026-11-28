@@ -2,6 +2,7 @@
 // folder). The page works with the defaults if it cannot be loaded.
 
 import { h } from './ui.js';
+import { setBrandAccent } from './theme.js';
 
 export const DEFAULT_PRODUCT = 'IDLifecycle';
 
@@ -21,10 +22,7 @@ export function loadBrand() {
             custom: Boolean(b.custom),
           };
         }
-        if (current.accent) {
-          document.documentElement.style.setProperty('--accent', current.accent);
-          document.documentElement.style.setProperty('--focus', current.accent);
-        }
+        setBrandAccent(current.accent);
         return current;
       })
       .catch(() => current);

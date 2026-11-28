@@ -421,9 +421,11 @@ export async function requestUndo(change) {
 
 /**
  * Approval of an undo change: a fresh dry run, who asked and why, and a typed confirmation.
+ * With retry, the same dialog re-queues a failed undo (the server applies the same rules to a retry).
  * Resolves true when approved.
  */
-export async function approveUndo(change, { me = '', secondPerson = false } = {}) {
+export async function approveUndo(change, { me = '', secondPerson = false, retry = false } = {}) {
+  const action = retry ? 'retry' : 'approve';
   const p = change.payload || {};
   const u = p.undo || {};
   const who = change.display || change.external_id;
@@ -441,8 +443,11 @@ export async function approveUndo(change, { me = '', secondPerson = false } = {}
     }
   };
 
-  const content = h('div', { class: 'stack undo-dialog', 'data-test': 'undo-approve-dialog' },
-    notice('warn', h('strong', null, 'Approving rolls back an applied change'), ` for ${who}. It is applied by the next executor pass.`),
+  const content = h('div', { class: 'stack undo-dialog', 'data-test': 'undo-approve-dialog', 'data-action': action },
+    retry
+      ? notice('warn', h('strong', null, 'This undo failed. Retrying runs it again'), ` for ${who}, by the next executor pass.`,
+        change.error ? ` It failed with: ${change.error}` : '')
+      : notice('warn', h('strong', null, 'Approving rolls back an applied change'), ` for ${who}. It is applied by the next executor pass.`),
     h('div', { class: 'detail-cols' },
       h('div', null,
         h('h3', null, 'Requested'),
@@ -456,7 +461,7 @@ export async function approveUndo(change, { me = '', secondPerson = false } = {}
         u.force ? notice('error', 'The requester chose to overwrite later changes to this account.') : null),
       h('div', null, h('h3', null, 'What the undo will do'), stepsBox(change.summary))),
     h('div', null, h('h3', null, 'Live check (dry run, nothing is changed)'), checkBox),
-    sameUser ? notice('error', 'You requested this undo. Another person must approve it.') : null,
+    sameUser ? notice('error', `You requested this undo. Another person must ${action} it.`) : null,
     confirmSlot,
     errBox);
 
@@ -464,21 +469,21 @@ export async function approveUndo(change, { me = '', secondPerson = false } = {}
   let modal = null;
   const done = new Promise((resolve) => {
     modal = formModal({
-      title: `Approve the undo for ${who}?`,
+      title: retry ? `Retry the undo for ${who}?` : `Approve the undo for ${who}?`,
       wide: true,
       danger: true,
-      submitLabel: 'Approve undo',
+      submitLabel: retry ? 'Retry undo' : 'Approve undo',
       content,
       onSubmit: async () => {
         if (blocked || !confirm || !confirm.ok()) {
           return false;
         }
         try {
-          await api.post(`/changes/${encodeURIComponent(change.id)}/approve`, { note: '', confirm: confirm.input.value.trim() });
+          await api.post(`/changes/${encodeURIComponent(change.id)}/${action}`, { note: '', confirm: confirm.input.value.trim() });
         }
         catch (e) {
           if ([400, 403, 409].includes(e.status)) {
-            replaceContent(errBox, h('div', { class: 'notice notice-error', role: 'alert', 'data-test': 'undo-error' }, e.message || 'Not approved.'));
+            replaceContent(errBox, h('div', { class: 'notice notice-error', role: 'alert', 'data-test': 'undo-error' }, e.message || (retry ? 'Not retried.' : 'Not approved.')));
             return false;
           }
           throw e;
@@ -488,7 +493,7 @@ export async function approveUndo(change, { me = '', secondPerson = false } = {}
       },
       onClose: () => {
         if (approved) {
-          toast('Undo approved.', 'ok');
+          toast(retry ? 'Undo queued for retry.' : 'Undo approved.', 'ok');
         }
         resolve(approved);
       },
@@ -516,7 +521,7 @@ export async function approveUndo(change, { me = '', secondPerson = false } = {}
   }
   else {
     blocked = true;
-    replaceContent(confirmSlot, notice('error', 'The account to confirm could not be determined; the undo cannot be approved from here.'));
+    replaceContent(confirmSlot, notice('error', `The account to confirm could not be determined; the undo cannot be ${retry ? 'retried' : 'approved'} from here.`));
   }
   validate();
   return done;

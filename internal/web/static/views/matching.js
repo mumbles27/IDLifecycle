@@ -71,7 +71,7 @@ export async function render(root, ctx) {
       c.report_uncorrelated = true;
     }
     const view = { ignore: listToLines(c.ignore_accounts) };
-    const rulesEl = h('div', { class: 'stack', 'data-test': 'm-rules' });
+    const rulesEl = h('div', { class: 'stack match-rules', 'data-test': 'm-rules' });
     const drawRules = () => {
       replaceContent(rulesEl, c.rules.map((r, i) => h('div', { class: 'rule-row', 'data-test': 'm-rule' },
         field('Source field', inputText(r, 'field', { required: true, list: 'm-src-fields', 'data-test': 'm-rule-field' })),
@@ -118,7 +118,7 @@ export async function render(root, ctx) {
         h('p', { class: 'help' }, 'Full matches follow the "Link" approval policy (Settings); partial matches and choices between several accounts always wait for a person.')),
       card('Rules',
         h('p', { class: 'help' }, 'Each rule compares a source field with an AD attribute. A rule only counts when both values are filled in. An account is a candidate when every required rule matches; it is a full match when every rule matches.'),
-        h('ul', { class: 'help' }, COMPARE_OPTIONS.map((o) => h('li', null, o.label))),
+        h('ul', { class: 'help compare-list' }, COMPARE_OPTIONS.map((o) => h('li', null, o.label))),
         rulesEl,
         isAdmin ? h('div', { class: 'row-gap' },
           h('button', { type: 'button', class: 'btn', 'data-test': 'm-rule-add', onclick: () => { c.rules.push({ field: '', ad_attr: '', compare: 'ci', required: false }); drawRules(); } }, 'Add rule'),
@@ -177,7 +177,9 @@ export async function render(root, ctx) {
     const unc = (Array.isArray(rep.uncorrelated) ? rep.uncorrelated : []).filter((a) => a.object_guid !== hideGuid);
     const verify = Array.isArray(rep.verify) ? rep.verify : [];
     const needsName = Array.isArray(rep.needs_name) ? rep.needs_name : [];
-    const head = rep.generated_at
+    // Before the first sync the server sends Go's zero time (0001-01-01), not an empty value.
+    const written = Boolean(rep.generated_at) && new Date(rep.generated_at).getFullYear() > 1;
+    const head = written
       ? h('p', { class: 'help' }, `From the sync ${relTime(rep.generated_at) || fmtTime(rep.generated_at)}`, rep.run_id ? [' (', h('a', { href: `#/runs/${encodeURIComponent(rep.run_id)}` }, 'run'), ')'] : null,
         `. ${Number(rep.unmatched_people) || 0} person(s) had no account and no match.`)
       : h('p', { class: 'muted' }, 'No sync has written a report yet.');
@@ -217,7 +219,7 @@ export async function render(root, ctx) {
               return cell;
             },
           },
-        ], unc, { caption: 'Uncorrelated AD accounts', wrapClass: 'unc-table', empty: rep.generated_at ? 'Every account matches a person (or is ignored).' : 'Run a sync with matching on to fill this list.' }))));
+        ], unc, { caption: 'Uncorrelated AD accounts', wrapClass: 'unc-table', empty: written ? 'Every account matches a person (or is ignored).' : 'Run a sync with matching on to fill this list.' }))));
   }
 
   await Promise.all([loadSettings(), loadReport()]);

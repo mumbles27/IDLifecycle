@@ -727,7 +727,7 @@ export function pager({ total, limit, offset, onChange }) {
     onchange: (e) => onChange(0, Number(e.target.value)),
   }, [10, 25, 50, 100, 200].map((n) => h('option', { value: String(n) }, String(n))));
   return h('nav', { class: 'pager', 'aria-label': 'Pagination' },
-    h('span', { class: 'pager-info', 'data-test': 'pager-info' }, `Showing ${from}–${to} of ${t}`),
+    h('span', { class: 'pager-info', 'data-test': 'pager-info' }, t === 0 ? 'No rows' : `Showing ${from}–${to} of ${t}`),
     h('span', { class: 'spacer' }),
     h('label', { for: sizeId, class: 'inline-label' }, 'Rows'),
     size,

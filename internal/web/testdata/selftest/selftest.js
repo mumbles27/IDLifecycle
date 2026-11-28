@@ -11,6 +11,7 @@
 
 import { api, login as apiLogin } from '../api.js';
 import '../app.js';
+import { setMode } from '../theme.js';
 
 const params = new URLSearchParams(location.search);
 const USER = params.get('user') || 'admin';
@@ -202,9 +203,15 @@ async function scenarioBranding() {
     throw new Error(`document.title "${document.title}" lacks "${name}"`);
   }
   if (brand.accent) {
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase();
-    if (accent !== brand.accent.toLowerCase()) {
-      throw new Error(`accent ${accent}, want ${brand.accent}`);
+    // Readable on white as it is; dark mode lightens it, whatever the machine running this prefers.
+    const accent = () => getComputedStyle(document.documentElement).getPropertyValue('--accent').trim().toLowerCase();
+    setMode('light');
+    const light = accent();
+    setMode('dark');
+    const dark = accent();
+    setMode('system');
+    if (light !== brand.accent.toLowerCase() || dark === light) {
+      throw new Error(`accent ${light} (light) / ${dark} (dark), want ${brand.accent} in light mode only`);
     }
   }
 }
@@ -221,6 +228,91 @@ async function scenarioLogin() {
   if (!$('[data-test="brand"] [data-test="brand-logo"]')) {
     throw new Error('top bar logo missing');
   }
+}
+
+// A password change replaces the session and its CSRF token: requests after it must use the new token.
+async function scenarioChangePassword() {
+  const temp = `Selftest-${rand}-Pw2!`;
+  const change = async (from, to) => {
+    $('[data-test="change-password"]').click();
+    const modal = await waitFor(() => {
+      const m = topModal();
+      return m && $('[data-test="pw-current"]', m) ? m : null;
+    }, 'the change-password dialog');
+    setValue($('[data-test="pw-current"]', modal), from);
+    setValue($('[data-test="pw-new"]', modal), to);
+    setValue($('[data-test="pw-confirm"]', modal), to);
+    await submitModal('change password');
+    await waitFor(() => byText('.toast', 'Password changed'), 'the "Password changed" toast');
+    $$('.toast').forEach((t) => t.remove());
+  };
+  const mutate = async (what) => {
+    try {
+      await api.post('/templates/preview', { template: '{{ .FirstName }}', record: { FirstName: 'Jane' } });
+    }
+    catch (e) {
+      throw new Error(`a POST ${what} failed: ${e.message}`);
+    }
+  };
+  // Let the first page finish loading: a request still in flight with the old cookie would get a 401.
+  await go('#/dashboard', 'dashboard');
+  await change(PASS, temp);
+  await mutate('after the password change');
+  // Requests crossing the change carry the old cookie; they must be retried, not sign the user out.
+  let crossing = true;
+  const traffic = (async () => {
+    while (crossing) {
+      await api.get('/status').catch(() => {});
+    }
+  })();
+  await change(temp, PASS); // later steps sign in with the original password
+  crossing = false;
+  await traffic;
+  if (!$('[data-test="whoami"]') || $('[data-test="login-user"]')) {
+    throw new Error('a request that crossed the password change signed the user out');
+  }
+  await mutate('after changing it back');
+}
+
+// Mode and palette are personal: saved in this browser, and the status colours stay put.
+async function scenarioAppearance() {
+  const root = document.documentElement;
+  const token = (name) => getComputedStyle(root).getPropertyValue(name).trim().toLowerCase();
+  const pick = (kind, value) => $(`[data-test="${kind}-option"][value="${value}"]`).click();
+
+  $('[data-test="appearance-toggle"]').click();
+  await waitFor(() => $('[data-test="appearance-panel"]'), 'the appearance panel');
+  if ($$('[data-test="palette-option"]').length < 2) {
+    throw new Error('no palettes to choose from');
+  }
+
+  pick('theme', 'dark');
+  if (root.dataset.theme !== 'dark' || getComputedStyle(root).colorScheme !== 'dark') {
+    throw new Error(`dark mode: data-theme ${root.dataset.theme}, color-scheme ${getComputedStyle(root).colorScheme}`);
+  }
+  const darkBackground = getComputedStyle(document.body).backgroundColor;
+  pick('theme', 'light');
+  if (root.dataset.theme !== 'light' || getComputedStyle(document.body).backgroundColor === darkBackground) {
+    throw new Error('light mode did not change the page');
+  }
+
+  const accent = token('--accent');
+  const danger = token('--danger');
+  pick('palette', 'teal');
+  if (root.dataset.palette !== 'teal' || token('--accent') === accent) {
+    throw new Error(`palette: data-palette ${root.dataset.palette}, accent ${token('--accent')}`);
+  }
+  if (token('--danger') !== danger) {
+    throw new Error('a palette changed the danger colour');
+  }
+  if (localStorage.getItem('idl.theme') !== 'light' || localStorage.getItem('idl.palette') !== 'teal') {
+    throw new Error('the choices were not saved');
+  }
+
+  pick('theme', 'system');
+  pick('palette', 'default');
+  document.body.click();
+  await waitFor(() => !$('[data-test="appearance-panel"]'), 'the panel to close on an outside click');
 }
 
 async function scenarioDashboard() {
@@ -603,6 +695,10 @@ async function scenarioViewer() {
     if ($('.sidebar a[data-route="users"]')) {
       throw new Error('viewer can see the Users navigation entry');
     }
+    const banner = $('[data-test="dry-run-banner"]');
+    if (banner && !banner.hidden && /\bnull\b|\bundefined\b/.test(text(banner))) {
+      throw new Error(`the dry-run banner shows a stray value for a viewer: "${text(banner)}"`);
+    }
     const views = ['dashboard', 'approvals', 'runs', 'identities', 'manual', 'leavers', 'audit', 'mappings', 'roles', 'lifecycle', 'retention', 'placement', 'matching', 'sources', 'settings', 'tables'];
     for (const v of views) {
       await go(`#/${v}`, v);
@@ -613,12 +709,21 @@ async function scenarioViewer() {
       if ($$('main .notice-error').length > 0) {
         throw new Error(`viewer gets an error on #/${v}: ${text($('main .notice-error'))}`);
       }
+      // A part left out for viewers must not show up as the text "null" (Element.append prints it). The data
+      // browser shows stored values as they are, so it is not checked.
+      if (v !== 'tables' && strayText($('main'))) {
+        throw new Error(`viewer sees a stray "null" or "undefined" on #/${v}`);
+      }
       if (v === 'settings') {
         if ($('[data-test="set-save"]')) {
           throw new Error('viewer sees the settings Save button');
         }
         if ($$('main fieldset[disabled]').length === 0) {
           throw new Error('settings form is not read-only for a viewer');
+        }
+        // Template previews call an admin-only endpoint; a viewer would only get its 403s.
+        if ($('main [data-test="preview-out"]')) {
+          throw new Error('viewer sees template previews on the settings page');
         }
       }
     }
@@ -646,6 +751,17 @@ async function scenarioViewer() {
       log(`cleanup problem: ${e.message}`);
     }
   }
+}
+
+/** True when a text node under root reads just "null" or "undefined". */
+function strayText(root) {
+  const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+    if (/^(null|undefined)$/.test(n.nodeValue.trim())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function key(el, k) {
@@ -1890,6 +2006,8 @@ async function scenarioIdentityRetention() {
 const STEPS = [
   ['branding (logo, product name, favicon)', scenarioBranding],
   ['login', scenarioLogin],
+  ['change own password, keep working', scenarioChangePassword],
+  ['appearance: mode and palette', scenarioAppearance],
   ['dashboard renders status', scenarioDashboard],
   ['create mapping via modal', scenarioMapping],
   ['field mapper shows fields, attributes and problems', scenarioFieldMapper],

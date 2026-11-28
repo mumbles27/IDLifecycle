@@ -161,9 +161,10 @@ export async function render(root, ctx) {
     verifyOut,
     h('div', { class: 'stack' },
       field('Search', search),
-      h('details', { class: 'help' },
+      h('details', { class: 'help history-syntax' },
         h('summary', null, 'Search syntax'),
-        h('table', { class: 'data compact' }, h('tbody', null, HELP.map(([ex, what]) => h('tr', null, h('td', null, h('code', null, ex)), h('td', null, what)))))),
+        h('div', { class: 'table-wrap' },
+          h('table', { class: 'data compact' }, h('tbody', null, HELP.map(([ex, what]) => h('tr', null, h('td', null, h('code', null, ex)), h('td', null, what))))))),
       h('div', { class: 'filters' },
         field('What', catSel),
         h('div', { class: 'row-gap history-presets' },
@@ -220,7 +221,7 @@ export async function render(root, ctx) {
       h('p', { class: 'muted small', 'data-test': 'history-total' }, `${total} matching record(s)`),
       items.length === 0
         ? h('p', { class: 'empty' }, 'Nothing matches this search.')
-        : h('table', { class: 'data', 'data-test': 'history-table' },
+        : h('div', { class: 'table-wrap' }, h('table', { class: 'data history-table', 'data-test': 'history-table' },
           h('caption', { class: 'sr-only' }, 'History'),
           h('thead', null, h('tr', null, ['#', 'Time', 'Actor', 'Action', 'Entity', 'Detail'].map((c) => h('th', null, c)))),
           h('tbody', null, items.map((a) => h('tr', { class: failed(a) ? 'row-error' : '' },
@@ -230,7 +231,7 @@ export async function render(root, ctx) {
             h('td', null, termLink(h('code', null, a.action), `action:${a.action}`)),
             h('td', null, a.entity_type ? termLink(a.entity_type, `type:${a.entity_type}`) : '',
               a.entity_id ? h('div', null, termLink(a.entity_id.length > 28 ? `${a.entity_id.slice(0, 28)}…` : a.entity_id, `id:${quote(a.entity_id)}`, 'muted small mono')) : null),
-            h('td', null, detailView(a)))))),
+            h('td', null, detailView(a))))))),
       pager({ total, limit: state.limit, offset: state.offset, onChange: (o, l) => { state.offset = o; state.limit = l; load(); } }));
   }
   await load();

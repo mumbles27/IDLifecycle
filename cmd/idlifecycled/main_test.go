@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"idlifecycle/internal/api"
 	"idlifecycle/internal/app"
@@ -58,6 +59,29 @@ func TestInitAndUserLifecycle(t *testing.T) {
 		t.Fatalf("weak password must be refused: %d %s", code, errs)
 	}
 
+	// passwd is the way back in for a locked-out admin, so it lifts the lockout.
+	c, err := config.Load(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	lockRoot := func() string {
+		st, err := app.OpenStore(ctx, c)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer st.Close()
+		u, err := st.GetUserByName(ctx, "root")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.RecordLoginFailure(ctx, u.ID, 1, time.Hour); err != nil {
+			t.Fatal(err)
+		}
+		return u.ID
+	}
+	rootID := lockRoot()
+
 	t.Setenv("IDL_PASSWORD", "another-long-password")
 	if code, _, errs = run(t, "user", "passwd", "-config", cfg, "-username", "root"); code != 0 {
 		t.Fatalf("passwd: %d %s", code, errs)
@@ -71,18 +95,17 @@ func TestInitAndUserLifecycle(t *testing.T) {
 		t.Fatalf("list: %d %s", code, out)
 	}
 
-	// Entries written by the CLI must verify with the key the service uses (they once were unkeyed,
-	// which broke verification at seq 1 on every install and hid any later tampering).
-	c, err := config.Load(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := context.Background()
 	st, err := app.OpenStore(ctx, c)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer st.Close()
+	if u, err := st.GetUser(ctx, rootID); err != nil || u.LockedUntil != nil || u.FailedLogins != 0 {
+		t.Fatalf("passwd must lift the lockout: %+v %v", u, err)
+	}
+
+	// Entries written by the CLI must verify with the key the service uses (they once were unkeyed,
+	// which broke verification at seq 1 on every install and hid any later tampering).
 	_ = st.AppendAudit(ctx, "system", "service.start", "service", "", nil) // as the service would, after the CLI
 	res, err := st.VerifyAudit(ctx)
 	if err != nil || !res.OK || res.Checked < 3 {

@@ -3,6 +3,8 @@ package engine
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 	"time"
 
@@ -183,6 +185,77 @@ func selectItems(items []UndoItem, selectable bool, want []string) (sel map[stri
 }
 
 // overlaps reports whether two undos of the same change cover a common part (no items = the whole change).
+// wrotePart reports whether a failed item's before record names anything the item wrote (attributes, AD or cloud
+// memberships), so there is a part to undo.
+func wrotePart(b model.BeforeState) bool {
+	return len(b.Attributes)+len(b.GroupsAdded)+len(b.GroupsRemoved)+len(b.CloudAdded)+len(b.CloudRemoved) > 0
+}
+
+// mergeBefore joins the before records of two attempts of one change (a failed one and its retry): what the account
+// looked like before the first attempt wins, and the memberships either attempt changed add up.
+func mergeBefore(first, then model.BeforeState) model.BeforeState {
+	out := first
+	if len(then.Attributes) > 0 {
+		attrs := maps.Clone(first.Attributes)
+		if attrs == nil {
+			attrs = map[string]*string{}
+		}
+		for k, v := range then.Attributes {
+			if _, seen := lookupFold(attrs, k); !seen {
+				attrs[k] = v
+			}
+		}
+		out.Attributes = attrs
+	}
+	union := func(a, b []string) []string {
+		res := append([]string(nil), a...)
+		for _, v := range b {
+			if !slices.ContainsFunc(res, func(x string) bool { return strings.EqualFold(x, v) }) {
+				res = append(res, v)
+			}
+		}
+		return res
+	}
+	out.GroupsAdded, out.GroupsRemoved = union(first.GroupsAdded, then.GroupsAdded), union(first.GroupsRemoved, then.GroupsRemoved)
+	out.CloudAdded, out.CloudRemoved = union(first.CloudAdded, then.CloudAdded), union(first.CloudRemoved, then.CloudRemoved)
+	if out.Enabled == nil {
+		out.Enabled = then.Enabled
+	}
+	if out.DN == "" {
+		out.DN = then.DN
+	}
+	if out.IDValue == nil {
+		out.IDValue = then.IDValue
+	}
+	if out.Names == nil {
+		out.Names = then.Names
+	}
+	out.Created = out.Created || then.Created
+	return out
+}
+
+// sameRecord reports whether two reads of a change's applied state are the same record (written at the same time by
+// the same attempt).
+func sameRecord(a, b *model.AppliedState) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return a.At.Equal(b.At) && a.Attempt == b.Attempt
+}
+
+// sameKeys reports whether two item maps (UndoneItems, UndoPendingItems) name the same parts.
+func sameKeys(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k := range a {
+		if _, ok := b[k]; !ok {
+			return false
+		}
+	}
+	return true
+}
+
 func overlaps(a, b []string) bool {
 	if len(a) == 0 || len(b) == 0 {
 		return true

@@ -43,6 +43,9 @@ type Engine struct {
 	execMu       sync.Mutex
 	kick         chan struct{}
 	lastDeferred int // deletes held back by max_deletes_per_day at the last executor pass (guarded by execMu)
+	// failedMu makes deciding about a failed change atomic: a retry, a reject and an undo request each check the
+	// change and then move it, and two of them must never both pass their check.
+	failedMu sync.Mutex
 
 	snapMu     sync.Mutex
 	snapCache  *cachedSnapshot // the last AD snapshot (sync or impact preview), reused by previews
@@ -220,8 +223,11 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 	var idents []model.Identity
 	var srcErrs []string
 	enabled := 0
+	failedSrcs := map[string]bool{}
+	var notIngested []model.Source
 	for _, s := range srcs {
 		if !s.Enabled {
+			notIngested = append(notIngested, s)
 			continue
 		}
 		enabled++
@@ -231,10 +237,21 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 			srcErrs = append(srcErrs, fmt.Sprintf("source %q: %v", s.Name, err))
 			_ = st.SetSourceStatus(ctx, s.ID, "error", err.Error())
 			e.Log.Error("source failed", "source", s.Name, "error", err)
+			failedSrcs[s.ID] = true
+			notIngested = append(notIngested, s)
 			continue
 		}
 		_ = st.SetSourceStatus(ctx, s.ID, "ok", "")
 		idents = append(idents, list...)
+	}
+	// People of sources not read this run still own their accounts (see planConfig.Others).
+	var others []model.Identity
+	for _, s := range notIngested {
+		list, err := st.ListIdentitiesBySource(ctx, s.ID)
+		if err != nil {
+			return err
+		}
+		others = append(others, list...)
 	}
 	if len(srcErrs) > 0 {
 		run.Error = strings.Join(srcErrs, "; ")
@@ -256,7 +273,8 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 	if err != nil {
 		return err
 	}
-	cfg := planConfig{Settings: settings, Mappings: mappings, Rules: rules, Holds: holds, Retention: retention, Sources: srcs}
+	cfg := planConfig{Settings: settings, Mappings: mappings, Rules: rules, Holds: holds, Retention: retention, Sources: srcs,
+		Others: others, FailedSources: failedSrcs}
 	req := snapshotRequestFor(cfg)
 	snap, err := e.AD.Snapshot(ctx, req)
 	if err != nil {
@@ -337,13 +355,19 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 			destructive++
 		case model.ChangeDisable:
 			destructive++
+		case model.ChangeCloudGroups:
+			// Taking a leaver out of Microsoft 365 groups is as destructive as a disable: a bad feed that marks
+			// everyone inactive must trip the guard through cloud removals too.
+			if cloudRemovals(pl.p) && !pl.id.Active {
+				destructive++
+			}
 		}
 	}
 	held := settings.Engine.MaxDestructivePerRun > 0 && destructive > settings.Engine.MaxDestructivePerRun
 	if held {
-		e.Log.Warn("bulk-destructive guard tripped; disables/deletes need manual approval", "count", destructive, "limit", settings.Engine.MaxDestructivePerRun)
+		e.Log.Warn("bulk-destructive guard tripped; disables, deletes and leavers' cloud group removals need manual approval", "count", destructive, "limit", settings.Engine.MaxDestructivePerRun)
 		cnt["guard_tripped"] = 1
-		notes.thresholds = append(notes.thresholds, fmt.Sprintf("%d disables/deletes were planned in one run, above engine.max_destructive_per_run (%d); all of them need manual approval.", destructive, settings.Engine.MaxDestructivePerRun))
+		notes.thresholds = append(notes.thresholds, fmt.Sprintf("%d disables, deletes or leavers' cloud group removals were planned in one run, above engine.max_destructive_per_run (%d); all of them need manual approval.", destructive, settings.Engine.MaxDestructivePerRun))
 	}
 	autoLinks := 0
 	for _, pl := range plans {
@@ -373,9 +397,14 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 			switch oc.Status {
 			case model.StatusApplying:
 				keep[oc.ID], skip = true, true
-			case model.StatusApproved, model.StatusFailed:
-				// Same plan already queued/failed: keep it (a failed one waits for a human to retry).
+			case model.StatusApproved:
 				if oc.PayloadHash == hash {
+					keep[oc.ID], skip = true, true
+				}
+			case model.StatusFailed:
+				// Same plan already failed: keep it, it waits for a human to retry. Not once an undo took over the
+				// part it wrote: it can no longer be retried, so the plan is proposed afresh.
+				if oc.PayloadHash == hash && !e.undoTookOver(ctx, oc.ID) {
 					keep[oc.ID], skip = true, true
 				}
 			case model.StatusPending, model.StatusSimulated:
@@ -399,7 +428,7 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 		destructiveChange := p.Type == model.ChangeDisable || p.Type == model.ChangeDelete
 		var holds []string
 		if held && (destructiveChange || (cloudRemovals(p) && !pl.id.Active)) {
-			holds = append(holds, fmt.Sprintf("HELD for manual approval: %d disables/deletes in one run exceeds the limit of %d", destructive, settings.Engine.MaxDestructivePerRun))
+			holds = append(holds, fmt.Sprintf("HELD for manual approval: %d disables, deletes or leavers' cloud group removals in one run exceeds the limit of %d", destructive, settings.Engine.MaxDestructivePerRun))
 		}
 		if p.Payload.NeedsOU {
 			holds = append(holds, "WAITING for an OU: choose one with Change OU, then approve")
@@ -476,8 +505,25 @@ func (e *Engine) sync(ctx context.Context, run *model.Run, notes *runNotes) erro
 			e.supersede(ctx, oc, cnt)
 		}
 	}
-	e.writeReport(ctx, run, settings, snap.Users, idents, pc.Links, plans, notes)
+	// The accounts of a source that failed this run are not "matched to nobody": their people were just not read.
+	reported := idents
+	for _, id := range others {
+		if failedSrcs[id.SourceID] {
+			reported = append(reported[:len(reported):len(reported)], id)
+		}
+	}
+	e.writeReport(ctx, run, settings, snap.Users, reported, pc.Links, plans, notes)
 	return nil
+}
+
+// undoTookOver reports whether failed change id was undone (in whole or part) or has an undo open; such a change is
+// never retried (see Retry). A read error counts as no: the failed change then keeps blocking the same plan.
+func (e *Engine) undoTookOver(ctx context.Context, id string) bool {
+	c, err := e.Store.GetChange(ctx, id)
+	if err != nil || c.AppliedState == nil {
+		return false
+	}
+	return c.UndoneBy != "" || len(c.UndoneItems) > 0 || c.UndoPending != "" || len(c.UndoPendingItems) > 0
 }
 
 func (e *Engine) supersede(ctx context.Context, c model.Change, cnt map[string]int) {

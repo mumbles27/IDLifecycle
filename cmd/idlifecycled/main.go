@@ -376,6 +376,11 @@ func cmdUser(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "error:", err)
 			return 1
 		}
+		// This is the way back in for a locked-out admin, so it lifts the lockout too.
+		if err := st.ClearLockout(ctx, u.ID); err != nil {
+			fmt.Fprintln(stderr, "error:", err)
+			return 1
+		}
 		_ = st.DeleteUserSessions(ctx, u.ID)
 		_ = st.AppendAudit(ctx, "cli", "user.password_reset", "user", u.ID, map[string]any{"username": u.Username})
 		fmt.Fprintf(stdout, "Password updated for %q (existing sessions ended)\n", u.Username)

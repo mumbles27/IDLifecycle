@@ -518,7 +518,7 @@ export async function render(root, ctx) {
     const body = h('div', { class: 'stack' },
       h('p', null, `Who is ${change.display || change.external_id} in Active Directory? Linking keeps the existing account (with its mailbox and files) instead of creating a new one.`),
       linkCandidatesTable(link, { onChoose: choose }));
-    const newBtn = h('button', { type: 'button', class: 'btn btn-danger', 'data-mutating': '', 'data-test': 'link-create-new', onclick: (e) => createNew(e.currentTarget) }, 'None of these: create a new account');
+    const newBtn = h('button', { type: 'button', class: 'btn btn-danger link-create-new', 'data-mutating': '', 'data-test': 'link-create-new', onclick: (e) => createNew(e.currentTarget) }, 'None of these: create a new account');
     const closeBtn = h('button', { type: 'button', class: 'btn', onclick: () => modal.close(false) }, 'Close');
     modal = openLinkModal(body, [newBtn, h('span', { class: 'spacer' }), closeBtn], async () => {
       if (changed) {
@@ -597,22 +597,55 @@ export async function render(root, ctx) {
       cell.append(
         h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-test': 'reject', onclick: (e) => decide(change, 'reject', e.currentTarget) }, change.type === 'link' ? 'Not this person…' : 'Reject…'));
     }
-    else if (change.status === 'failed') {
-      cell.append(h('button', { type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'retry', onclick: (e) => decide(change, 'retry', e.currentTarget) }, 'Retry'));
-    }
-    else if (change.status === 'applied' && isAdmin && undoOn && offersUndo(change)) {
+    else if (change.status === 'failed' && change.type === 'undo') {
+      // Retrying an undo needs what approving it needed: the dialog with a fresh dry run and the typed confirmation.
       cell.append(h('button', {
-        type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-id': change.id, 'data-test': 'undo',
-        title: 'Roll this change back (shows exactly what would happen first)',
+        type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-id': change.id, 'data-test': 'retry-undo',
         onclick: (e) => act(e.currentTarget, async () => {
-          if (await requestUndo(change)) {
+          if (await approveUndo(change, { me: (ctx.user && ctx.user.username) || '', secondPerson: !!(undoCfg && undoCfg.second_person), retry: true })) {
             await load();
             ctx.refreshStatus();
           }
         }),
-      }, 'Undo…'));
+      }, 'Retry undo…'));
+    }
+    else if (change.status === 'failed') {
+      // Once an undo took over the part a failed change wrote, the change is neither retried nor rejected.
+      const undoing = change.undone_by || change.undo_pending || undoneItemCount(change) > 0
+        || Object.keys(change.undo_pending_items || {}).length > 0;
+      if (!undoing) {
+        cell.append(h('button', { type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'retry', onclick: (e) => decide(change, 'retry', e.currentTarget) }, 'Retry'));
+      }
+      // Only a failed update or cloud change whose last attempt reported what it wrote is known to have written
+      // nothing (it may be rejected) or a part (that part may be undone). The server checks the same.
+      const st = change.applied_state;
+      const known = !!st && ITEM_TYPES.has(change.type) && st.attempt === change.attempts;
+      const b = (st && st.before) || {};
+      const wrote = known && ['attributes', 'groupsAdded', 'groupsRemoved', 'cloudAdded', 'cloudRemoved']
+        .some((k) => b[k] && Object.keys(b[k]).length > 0);
+      if (!undoing && known && !wrote) {
+        cell.append(h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-test': 'reject', onclick: (e) => decide(change, 'reject', e.currentTarget) }, 'Reject…'));
+      }
+      if (wrote && isAdmin && undoOn && offersUndo(change)) {
+        cell.append(undoButton(change, 'Roll back the part this change wrote before it failed (shows exactly what would happen first)'));
+      }
+    }
+    else if (change.status === 'applied' && isAdmin && undoOn && offersUndo(change)) {
+      cell.append(undoButton(change, 'Roll this change back (shows exactly what would happen first)'));
     }
     return cell;
+  }
+
+  function undoButton(change, title) {
+    return h('button', {
+      type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-id': change.id, 'data-test': 'undo', title,
+      onclick: (e) => act(e.currentTarget, async () => {
+        if (await requestUndo(change)) {
+          await load();
+          ctx.refreshStatus();
+        }
+      }),
+    }, 'Undo…');
   }
 
   async function load() {
@@ -690,15 +723,17 @@ export async function render(root, ctx) {
       });
     }
     columns.push(
-      { label: 'Created', render: (c) => h('span', { title: fmtTime(c.created_at) }, relTime(c.created_at) || fmtTime(c.created_at)) },
+      { label: 'Created', className: 'col-when', render: (c) => h('span', { title: fmtTime(c.created_at) }, relTime(c.created_at) || fmtTime(c.created_at)) },
       { label: 'Type', render: (c) => typeTag(c.type) },
       {
         label: 'Identity',
+        className: 'col-who',
         render: (c) => h('div', null, h('div', null, c.display || c.external_id), c.display && c.external_id ? h('div', { class: 'muted small' }, c.external_id) : null),
       },
-      { label: 'Status', render: (c) => h('span', null, pill(c.status), ' ', undoPills(c)) },
+      { label: 'Status', render: (c) => h('span', { class: 'approval-status' }, pill(c.status), ' ', undoPills(c)) },
       {
         label: 'Summary',
+        className: 'col-summary',
         render: (c) => {
           const s = Array.isArray(c.summary) ? c.summary : [];
           if (s.length === 0) {
@@ -708,8 +743,11 @@ export async function render(root, ctx) {
         },
       },
       { label: 'Decided by', render: (c) => c.decided_by || '' },
-      { label: 'Actions', className: 'col-actions', render: actionsFor },
     );
+    // A viewer has no actions, so no empty column either.
+    if (canDecide) {
+      columns.push({ label: 'Actions', className: 'col-actions', render: actionsFor });
+    }
 
     const table = dataTable(columns, items, {
       caption: 'Changes',
