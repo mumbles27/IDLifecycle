@@ -39,10 +39,12 @@ export async function render(root, ctx) {
     });
   }
 
-  async function load() {
+  // background: the timer's refresh, which must not keep the session alive.
+  async function load(background = false) {
+    const get = background ? api.poll : api.get;
     let status;
     try {
-      status = await api.get('/status');
+      status = await get('/status');
     }
     catch (e) {
       replaceContent(body, errorBox(e));
@@ -51,7 +53,7 @@ export async function render(root, ctx) {
     let sources = [];
     let sourcesError = null;
     try {
-      sources = listItems(await api.get('/sources', { limit: 500 }));
+      sources = listItems(await get('/sources', { limit: 500 }));
     }
     catch (e) {
       sourcesError = e;
@@ -140,6 +142,6 @@ export async function render(root, ctx) {
   }
 
   await load();
-  const timer = setInterval(load, 15000);
+  const timer = setInterval(() => load(true), 15000);
   return () => clearInterval(timer);
 }

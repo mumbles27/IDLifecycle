@@ -223,6 +223,38 @@ async function scenarioLogin() {
   }
 }
 
+// A password change replaces the session and its CSRF token: requests after it must use the new token.
+async function scenarioChangePassword() {
+  const temp = `Selftest-${rand}-Pw2!`;
+  const change = async (from, to) => {
+    $('[data-test="change-password"]').click();
+    const modal = await waitFor(() => {
+      const m = topModal();
+      return m && $('[data-test="pw-current"]', m) ? m : null;
+    }, 'the change-password dialog');
+    setValue($('[data-test="pw-current"]', modal), from);
+    setValue($('[data-test="pw-new"]', modal), to);
+    setValue($('[data-test="pw-confirm"]', modal), to);
+    await submitModal('change password');
+    await waitFor(() => byText('.toast', 'Password changed'), 'the "Password changed" toast');
+    $$('.toast').forEach((t) => t.remove());
+  };
+  const mutate = async (what) => {
+    try {
+      await api.post('/templates/preview', { template: '{{ .FirstName }}', record: { FirstName: 'Jane' } });
+    }
+    catch (e) {
+      throw new Error(`a POST ${what} failed: ${e.message}`);
+    }
+  };
+  // Let the first page finish loading: a request still in flight with the old cookie would get a 401.
+  await go('#/dashboard', 'dashboard');
+  await change(PASS, temp);
+  await mutate('after the password change');
+  await change(temp, PASS); // later steps sign in with the original password
+  await mutate('after changing it back');
+}
+
 async function scenarioDashboard() {
   await go('#/dashboard', 'dashboard');
   const card = await waitFor(() => $('[data-test="mode-card"]'), 'the mode card');
@@ -1890,6 +1922,7 @@ async function scenarioIdentityRetention() {
 const STEPS = [
   ['branding (logo, product name, favicon)', scenarioBranding],
   ['login', scenarioLogin],
+  ['change own password, keep working', scenarioChangePassword],
   ['dashboard renders status', scenarioDashboard],
   ['create mapping via modal', scenarioMapping],
   ['field mapper shows fields, attributes and problems', scenarioFieldMapper],

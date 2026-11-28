@@ -204,7 +204,9 @@ func (s *Server) handlePinManual(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleManaged(w http.ResponseWriter, r *http.Request) {
-	v, err := s.Engine.Managed(r.Context(), r.PathValue("id"), r.URL.Query().Get("refresh") == "1")
+	// refresh=1 runs a fresh AD snapshot (PowerShell); viewers get the cached one.
+	refresh := r.URL.Query().Get("refresh") == "1" && roleRank[principal(r).User.Role] >= roleRank[model.RoleApprover]
+	v, err := s.Engine.Managed(r.Context(), r.PathValue("id"), refresh)
 	if err != nil {
 		s.fail(w, r, err)
 		return

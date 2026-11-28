@@ -51,7 +51,7 @@ export async function refreshStatus() {
     return null;
   }
   try {
-    app.status = await api.get('/status');
+    app.status = await api.poll('/status');
   }
   catch (e) {
     return app.status;
@@ -312,9 +312,9 @@ async function route() {
 
 function openChangePassword() {
   const model = { current: '', next: '', confirm: '' };
-  const cur = inputText(model, 'current', { type: 'password', autocomplete: 'current-password', required: true });
-  const nxt = inputText(model, 'next', { type: 'password', autocomplete: 'new-password', required: true });
-  const cnf = inputText(model, 'confirm', { type: 'password', autocomplete: 'new-password', required: true });
+  const cur = inputText(model, 'current', { type: 'password', autocomplete: 'current-password', required: true, 'data-test': 'pw-current' });
+  const nxt = inputText(model, 'next', { type: 'password', autocomplete: 'new-password', required: true, 'data-test': 'pw-new' });
+  const cnf = inputText(model, 'confirm', { type: 'password', autocomplete: 'new-password', required: true, 'data-test': 'pw-confirm' });
   formModal({
     title: 'Change password',
     submitLabel: 'Change password',

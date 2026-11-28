@@ -115,10 +115,11 @@ async function renderDetail(root, ctx, id) {
       }))
     : null);
 
-  async function load() {
+  // background: the timer's refresh, which must not keep the session alive.
+  async function load(background = false) {
     let run;
     try {
-      run = await api.get(`/runs/${encodeURIComponent(id)}`);
+      run = await (background ? api.poll : api.get)(`/runs/${encodeURIComponent(id)}`);
     }
     catch (e) {
       replaceContent(body, errorBox(e));
@@ -139,7 +140,7 @@ async function renderDetail(root, ctx, id) {
       undoBtn(run),
       h('p', null, h('a', { href: '#/approvals?status=' }, 'Browse all changes'), ' (filter by identity to see what this run planned).'));
     if (run.status === 'running' && !timer) {
-      timer = setInterval(load, 3000);
+      timer = setInterval(() => load(true), 3000);
     }
     else if (run.status !== 'running' && timer) {
       clearInterval(timer);
