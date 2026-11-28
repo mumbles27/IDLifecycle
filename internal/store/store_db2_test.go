@@ -555,6 +555,7 @@ func db2Exercises() map[string]func(ctx context.Context, s *Store) error {
 		"DeleteUser":         func(ctx context.Context, s *Store) error { return s.DeleteUser(ctx, "u") },
 		"RecordLoginFailure": func(ctx context.Context, s *Store) error { return s.RecordLoginFailure(ctx, "u", 1, time.Minute) },
 		"RecordLoginSuccess": func(ctx context.Context, s *Store) error { return s.RecordLoginSuccess(ctx, "u") },
+		"ClearLockout":       func(ctx context.Context, s *Store) error { return s.ClearLockout(ctx, "u") },
 		"CreateSession": func(ctx context.Context, s *Store) error {
 			return s.CreateSession(ctx, model.Session{TokenHash: "t", UserID: "u", CreatedAt: now, ExpiresAt: now, LastSeenAt: now})
 		},

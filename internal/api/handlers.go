@@ -715,7 +715,11 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, maskSettings(st))
+	st = maskSettings(st)
+	if principal(r).User.Role != model.RoleAdmin {
+		st = hidePasswordTemplate(st)
+	}
+	writeJSON(w, http.StatusOK, st)
 }
 
 // maskSettings is the settings as the API shows them: every secret replaced by the mask.
@@ -724,6 +728,13 @@ func maskSettings(st model.Settings) model.Settings {
 	st.Auth = maskAuth(st.Auth)
 	st.Backup = maskBackup(st.Backup)
 	st.Cloud = maskCloud(st.Cloud)
+	return st
+}
+
+// hidePasswordTemplate blanks the initial-password template: it tells how new accounts' passwords are built, so
+// only administrators (who edit it) see it. Not a secret mask, because admins must round-trip the real value.
+func hidePasswordTemplate(st model.Settings) model.Settings {
+	st.NewUser.PasswordTemplate = ""
 	return st
 }
 
@@ -850,7 +861,8 @@ func (s *Server) handlePutSettings(w http.ResponseWriter, r *http.Request) {
 	s.Scheduler.Reload()
 	s.revokeForAuthChange(r, old.Auth, in.Auth)
 	// Secrets are compared stored and masked: a changed secret shows up as {"changed": true}, never as a value.
-	s.audit(r, "settings.update", "settings", "settings", withChanges(nil, auditChanges(old, in, maskSettings(old), maskSettings(in))))
+	// Viewers read the audit log, so the password template is treated as one here.
+	s.audit(r, "settings.update", "settings", "settings", withChanges(nil, auditChanges(old, in, hidePasswordTemplate(maskSettings(old)), hidePasswordTemplate(maskSettings(in)))))
 	writeJSON(w, http.StatusOK, maskSettings(in))
 }
 
