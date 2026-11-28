@@ -61,7 +61,11 @@ func (s *Server) handleIdentityHistory(w http.ResponseWriter, r *http.Request) {
 	}
 	changes := map[string]*model.Change{}
 	items := make([]historyItem, 0, len(rows))
+	admin := seesAuditSecrets(r)
 	for _, e := range rows {
+		if !admin {
+			e.Detail = redactAuditDetail(e.Detail)
+		}
 		items = append(items, s.historyItem(r.Context(), e, changes))
 	}
 	var next int64

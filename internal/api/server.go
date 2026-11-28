@@ -60,6 +60,8 @@ type Server struct {
 	OIDCHTTPClient *http.Client
 
 	limiter *ipLimiter
+	// managedGate lets one managed-fields read at a time use (and fill) the AD snapshot cache.
+	managedGate chan struct{}
 
 	schemaMu     sync.Mutex
 	schemaCached *schemaCache
@@ -99,6 +101,7 @@ func (s *Server) Handler() http.Handler {
 			s.BaseCtx = context.Background()
 		}
 		s.limiter = newIPLimiter(30, 5*time.Minute)
+		s.managedGate = make(chan struct{}, 1)
 
 		mux := http.NewServeMux()
 		s.routes(mux)

@@ -2,8 +2,13 @@ package api
 
 import (
 	"encoding/json"
+	"maps"
+	"net/http"
 	"reflect"
 	"sort"
+	"strings"
+
+	"idlifecycle/internal/model"
 )
 
 // Audit detail for console changes: what changed (from/to) on an update, and the main fields on a create or delete.
@@ -141,4 +146,47 @@ func withChanges(detail map[string]any, changes map[string]any) map[string]any {
 	detail["changes"] = changes
 	detail["changed"] = changedPaths(changes)
 	return detail
+}
+
+// passwordTemplatePath is the audit path of the initial-password template. settings.update rows written before the
+// template was hidden from non-admins hold its old and new values; the rows are hash-chained, so they are redacted
+// when read instead.
+const passwordTemplatePath = "new_user.password_template"
+
+// passwordTemplateDetail is how such a value starts in the stored detail JSON (json.Marshal sorts "from" first).
+const passwordTemplateDetail = `"` + passwordTemplatePath + `":{"from"`
+
+// redactAuditDetail returns the detail with the password template's from/to replaced by {"changed": true}. The
+// detail itself is not modified.
+func redactAuditDetail(d map[string]any) map[string]any {
+	changes, _ := d["changes"].(map[string]any)
+	v, _ := changes[passwordTemplatePath].(map[string]any)
+	_, from := v["from"]
+	_, to := v["to"]
+	if !from && !to {
+		return d
+	}
+	redacted := maps.Clone(changes)
+	redacted[passwordTemplatePath] = map[string]any{"changed": true}
+	out := maps.Clone(d)
+	out["changes"] = redacted
+	return out
+}
+
+// redactAuditJSON is redactAuditDetail for a stored detail_json value (the table browser).
+func redactAuditJSON(raw string) string {
+	if !strings.Contains(raw, passwordTemplateDetail) {
+		return raw
+	}
+	var d map[string]any
+	if json.Unmarshal([]byte(raw), &d) != nil {
+		return `{"redacted":true}` // should not happen; never return the value
+	}
+	b, _ := json.Marshal(redactAuditDetail(d))
+	return string(b)
+}
+
+// seesAuditSecrets reports whether the caller may read audit values hidden from non-admins.
+func seesAuditSecrets(r *http.Request) bool {
+	return principal(r).User.Role == model.RoleAdmin
 }

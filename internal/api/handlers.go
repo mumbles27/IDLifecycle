@@ -1089,12 +1089,26 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 	}
 	f.Actor, f.Action, f.EntityType = q.Get("actor"), q.Get("action"), firstNonEmptyStr(f.EntityType, q.Get("entity_type"))
 	f.EntityID = firstNonEmptyStr(f.EntityID, q.Get("entity_id"))
+	admin := seesAuditSecrets(r)
+	if !admin {
+		// The search must not reveal what the shown rows have redacted.
+		f.HiddenDetail = passwordTemplateDetail
+	}
+	redact := func(items []model.AuditEntry) {
+		if admin {
+			return
+		}
+		for i := range items {
+			items[i].Detail = redactAuditDetail(items[i].Detail)
+		}
+	}
 	if q.Get("format") == "csv" {
 		items, _, err := s.Store.ListAudit(r.Context(), f, store.Page{Limit: 10000})
 		if err != nil {
 			s.fail(w, r, err)
 			return
 		}
+		redact(items)
 		s.audit(r, "audit.export", "audit", "", map[string]any{"q": q.Get("q"), "rows": len(items)})
 		w.Header().Set("Content-Type", "text/csv; charset=utf-8")
 		w.Header().Set("Content-Disposition", `attachment; filename="idlifecycle-history.csv"`)
@@ -1112,6 +1126,7 @@ func (s *Server) handleListAudit(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, r, err)
 		return
 	}
+	redact(items)
 	list(w, items, total)
 }
 
@@ -1141,6 +1156,19 @@ func (s *Server) handleBrowseTable(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		s.fail(w, r, err)
 		return
+	}
+	if v.Name == "audit_log" && !seesAuditSecrets(r) {
+		// The table search covers no detail column, so redacting the rows is enough.
+		for i, c := range v.Columns {
+			if c != "detail_json" {
+				continue
+			}
+			for _, row := range v.Rows {
+				if raw, ok := row[i].(string); ok {
+					row[i] = redactAuditJSON(raw)
+				}
+			}
+		}
 	}
 	writeJSON(w, http.StatusOK, v)
 }
