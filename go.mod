@@ -1,6 +1,6 @@
 module idlifecycle
 
-go 1.27.3
+go 1.27.4
 
 require (
 	github.com/alexbrainman/odbc v0.0.0-20250601004241-49e6b2bc0cf0
