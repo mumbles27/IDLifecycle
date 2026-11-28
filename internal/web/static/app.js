@@ -8,6 +8,8 @@ import {
 } from './ui.js';
 import { renderLogin } from './views/login.js';
 import { loadBrand, productName, brandLogo, pageTitle } from './brand.js';
+import { icon } from './icons.js';
+import { appearanceControl } from './appearance.js';
 
 const ROUTES = [
   { name: 'dashboard', label: 'Dashboard', group: 'Operate', min: 'viewer', load: () => import('./views/dashboard.js') },
@@ -72,7 +74,7 @@ function updateStatusUi() {
     shell.banner.append(
       h('strong', null, 'DRY RUN MODE'),
       ' - changes are planned and recorded as "simulated", but nothing is written to Active Directory.',
-      hasRole('admin') ? h('a', { href: '#/settings', class: 'banner-link' }, 'Go live in Settings') : null,
+      hasRole('admin') ? h('a', { href: '#/settings', class: 'banner-link' }, 'Go live in Settings') : '',
     );
   }
   replaceContent(shell.modeBadge, dry
@@ -139,7 +141,8 @@ function buildShell() {
     }
     list.appendChild(h('li', null,
       h('a', { href: `#/${r.name}`, 'data-route': r.name },
-        r.label,
+        icon(r.name, 'nav-icon'),
+        h('span', { class: 'nav-label' }, r.label),
         r.badge ? h('span', { class: 'nav-badge', 'data-badge': r.name, hidden: true }) : null)));
   }
 
@@ -157,7 +160,7 @@ function buildShell() {
       shell.classList.toggle('nav-open', open);
       menuBtn.setAttribute('aria-expanded', String(open));
     },
-  }, '☰');
+  }, icon('menu'));
 
   const topbar = h('header', { class: 'topbar' },
     menuBtn,
@@ -167,6 +170,7 @@ function buildShell() {
     h('span', { class: 'whoami', 'data-test': 'whoami' },
       h('span', { class: 'who-name' }, user ? user.username : ''),
       user ? pill(user.role) : null),
+    appearanceControl(),
     // Entra ID accounts have no password here.
     user && user.auth_source === 'oidc' ? null : h('button', { type: 'button', class: 'btn btn-sm', 'data-test': 'change-password', onclick: openChangePassword }, 'Change password'),
     h('button', {

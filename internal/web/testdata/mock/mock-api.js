@@ -1896,7 +1896,7 @@ function cloudTest(body) {
   const signIn = Boolean(c.tenant_id) && guid.test(c.client_id || '') && secretOk;
   checks.push({ name: 'token', ok: signIn, detail: signIn ? 'Signed in as the app.' : 'AADSTS700016: application not found in the directory, or the credential is wrong.' });
   if (c.auth !== 'secret') {
-    checks.push({ name: 'certificate', ok: secretOk, detail: secretOk ? 'Found in LocalMachine\My, private key readable, CSP key, expires in 712 days.' : 'No certificate with this thumbprint in LocalMachine\My.' });
+    checks.push({ name: 'certificate', ok: secretOk, detail: secretOk ? 'Found in LocalMachine\\My, private key readable, CSP key, expires in 712 days.' : 'No certificate with this thumbprint in LocalMachine\\My.' });
   }
   checks.push({ name: 'graph_permissions', ok: signIn, detail: signIn ? 'GroupMember.ReadWrite.All, User.Read.All and Group.Read.All present.' : 'Not checked: no token.' });
   checks.push({ name: 'graph_read', ok: signIn, detail: signIn ? 'Read the organization "Contoso".' : 'Not checked: no token.' });

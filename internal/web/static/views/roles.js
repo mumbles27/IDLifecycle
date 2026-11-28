@@ -190,12 +190,13 @@ export function conditionBuilder(conditions, { onChange } = {}) {
   }
 
   function drawCondition(list, c, i, depth, path) {
+    const isGroup = GROUP_OPS.has(c.op);
     const remove = h('button', {
-      type: 'button', class: 'btn btn-sm', 'aria-label': `Remove condition ${path}`,
+      type: 'button', class: 'btn btn-sm', 'aria-label': `Remove ${isGroup ? 'group' : 'condition'} ${path}`,
       onclick: () => { list.splice(i, 1); redraw(); changed(); },
-    }, 'Remove');
+    }, isGroup ? 'Remove group' : 'Remove');
 
-    if (GROUP_OPS.has(c.op)) {
+    if (isGroup) {
       const inner = h('div', { class: 'cond-group-body' });
       drawList(inner, c.conditions, depth + 1, `${path}.conditions`);
       return h('fieldset', { class: `cond-group cond-depth-${depth}`, 'data-test': 'cond-group' },
@@ -460,16 +461,17 @@ export async function render(root, ctx) {
 // ---------------------------------------------------------------- testing
 
 export function explainTable(explain) {
+  // Result comes first: in the editor's side panel the last columns are off to the right until you scroll.
   return dataTable([
-    { label: 'Condition', render: (e) => h('code', { class: 'small' }, e.path || '') },
-    { label: 'Field', render: (e) => (e.attr && e.attr !== '*' ? h('code', null, e.attr) : h('span', { class: 'muted' }, e.op === 'template' ? 'whole record' : '-')) },
-    { label: 'Test', render: (e) => `${opLabel(e.op)}${NO_VALUE.has(e.op) || GROUP_OPS.has(e.op) ? '' : ` ${cellText(e.value)}`}` },
-    { label: 'Value in the record', render: (e) => (e.actual === undefined || e.actual === null || e.actual === '' ? h('span', { class: 'muted' }, '(empty)') : h('code', null, cellText(e.actual))) },
     {
       label: 'Result',
       render: (e) => h('span', { class: e.matched ? 'match-yes' : 'match-no', 'data-test': 'explain-result' },
         h('span', { class: 'match-mark', 'aria-hidden': 'true' }, e.matched ? '✓' : '✗'), e.matched ? 'matches' : 'does not match'),
     },
+    { label: 'Condition', render: (e) => h('code', { class: 'small' }, e.path || '') },
+    { label: 'Field', render: (e) => (e.attr && e.attr !== '*' ? h('code', null, e.attr) : h('span', { class: 'muted' }, e.op === 'template' ? 'whole record' : '-')) },
+    { label: 'Test', render: (e) => `${opLabel(e.op)}${NO_VALUE.has(e.op) || GROUP_OPS.has(e.op) ? '' : ` ${cellText(e.value)}`}` },
+    { label: 'Value in the record', render: (e) => (e.actual === undefined || e.actual === null || e.actual === '' ? h('span', { class: 'muted' }, '(empty)') : h('code', null, cellText(e.actual))) },
   ], explain, { caption: 'Why each condition matched or not', wrapClass: 'compact', rowClass: (e) => `explain-depth-${String(e.path || '').split('.').length}` });
 }
 

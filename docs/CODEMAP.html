@@ -261,7 +261,7 @@ tr:last-child td { border-bottom: 0; }
       <path class="edge ext" d="M617 365V497" marker-end="url(#a1e)"/>
     </svg>
     </div>
-    <figcaption>Everything that changes AD goes through one door: the engine hands approved changes to <code>ad.PowerShellClient</code>, which runs a script as the service account. The API runs only the read-only schema script, for the field mapper. The API also reads and writes the store directly for settings, sources, mappings, roles and users; that line is left out to keep the picture readable. Dashed lines are optional: Entra ID sign-in is off until an admin turns it on.</figcaption>
+    <figcaption>Everything that changes AD goes through one door: the engine hands approved changes to <code>ad.PowerShellClient</code>, which runs a script as the service account. The API itself runs only scripts that change nothing: the read-only lookups (the schema for the field mapper, OUs, group search, name checks, AD and cloud snapshots, the Microsoft 365 connection test and cloud group search) and the undo previews, which run an action script with <code>-DryRun</code>. The API also reads and writes the store directly for settings, sources, mappings, roles and users; that line is left out to keep the picture readable. Dashed lines are optional: Entra ID sign-in is off until an admin turns it on.</figcaption>
   </figure>
 </section>
 
@@ -271,7 +271,7 @@ tr:last-child td { border-bottom: 0; }
   <div class="pkg-layout">
     <figure>
       <div class="frame" id="pkg">
-        <svg viewBox="0 0 900 430" role="img" aria-label="Package import graph in six layers: cmd, then app, then api and scheduler, then engine and backup, then ad, sources, store and notify, then the leaf packages model, config, connstr, secrets, datadir and web.">
+        <svg viewBox="0 0 900 490" role="img" aria-label="Package import graph in seven layers: cmd, then app, then api and scheduler, then engine and backup, then cloud, sources, store, notify and web, then ad (the PowerShell runner cloud builds on), then the leaf packages model, config, connstr, secrets and datadir.">
           <g id="pkg-edges"></g>
           <g id="pkg-nodes"></g>
         </svg>
@@ -293,7 +293,7 @@ tr:last-child td { border-bottom: 0; }
     <li><h3>Plan the differences</h3><p>Mappings and role rules render the desired attributes, groups and OU, then a diff against AD gives link, create, update, disable, enable or delete. New account names are checked in AD (sAMAccountName, UPN, mail, CN); a taken name waits for a person or gets a suffix, depending on the conflict mode.</p><span class="where">engine/plan.go · naming.go · identity_pass.go → Test-IDLNames.ps1</span></li>
     <li><h3>Decide each change's status</h3><p>The approval policy per change type, the dry-run switch and the delete limits set it to pending, approved or simulated. Old changes no longer planned are superseded.</p><span class="where">engine/engine.go</span></li>
     <li><h3>Apply approved changes</h3><p>Grouped by type in a fixed order (links first), at most 50 per PowerShell call. A link sets the ID attribute, can rename the account, and retires the old record. The rolling 24-hour delete cap defers extra deletes.</p><span class="where">engine/executor.go → Set-IDLLink.ps1, New/Set/Disable/Enable/Remove-IDLUser.ps1</span></li>
-    <li><h3>Record and notify</h3><p>Every transition writes a hash-chained audit row. Failures, pending approvals, tripped limits and identity issues (usernames to choose, matches to verify, accounts nobody matches) trigger email. The matching report is saved for the Matching page.</p><span class="where">engine/audit.go · engine/notify.go → notify/*</span></li>
+    <li><h3>Record and notify</h3><p>Every decision and outcome writes a hash-chained audit row (the executor's claim of a change does not; changes found interrupted at start-up share one row). Failures, pending approvals, tripped limits and identity issues (usernames to choose, matches to verify, accounts nobody matches) trigger email. The matching report is saved for the Matching page.</p><span class="where">engine/audit.go · engine/notify.go → notify/*</span></li>
   </ol>
 </section>
 
@@ -301,13 +301,13 @@ tr:last-child td { border-bottom: 0; }
   <h2>Life of a change</h2>
   <figure>
     <div class="frame">
-    <svg viewBox="0 0 900 320" role="img" aria-label="Change state machine: new changes start pending, approved or simulated; pending can be approved, rejected or superseded; approved goes to applying or superseded; applying ends applied or failed; failed can be retried back to approved.">
+    <svg viewBox="0 0 900 340" role="img" aria-label="Change state machine: new changes start pending, approved or simulated; pending can be approved, rejected or superseded; simulated can be superseded, or rejected when a link gets a new account instead; approved goes to applying or superseded; applying ends applied or failed; failed can be retried back to approved, and a failed undo is superseded by a new undo request.">
       <defs>
         <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" class="arrow"/></marker>
       </defs>
       <circle class="dot" cx="30" cy="150" r="6"/>
       <!-- states -->
-      <rect class="box terminal" x="150" y="22" width="110" height="36" rx="18"/><text x="205" y="45" text-anchor="middle" class="t-mono">simulated</text>
+      <rect class="box core" x="150" y="22" width="110" height="36" rx="18"/><text x="205" y="45" text-anchor="middle" class="t-mono">simulated</text>
       <rect class="box core" x="150" y="132" width="110" height="36" rx="18"/><text x="205" y="155" text-anchor="middle" class="t-mono">pending</text>
       <rect class="box terminal" x="150" y="242" width="110" height="36" rx="18"/><text x="205" y="265" text-anchor="middle" class="t-mono">rejected</text>
       <rect class="box core" x="380" y="132" width="110" height="36" rx="18"/><text x="435" y="155" text-anchor="middle" class="t-mono">approved</text>
@@ -316,7 +316,7 @@ tr:last-child td { border-bottom: 0; }
       <rect class="box terminal st-ok" x="770" y="72" width="110" height="36" rx="18"/><text x="825" y="95" text-anchor="middle" class="t-mono">applied</text>
       <rect class="box core st-bad" x="770" y="192" width="110" height="36" rx="18"/><text x="825" y="215" text-anchor="middle" class="t-mono">failed</text>
       <!-- edges -->
-      <path class="edge" d="M36 150H147" marker-end="url(#a2)"/><text class="t-edge" x="92" y="143" text-anchor="middle">manual policy</text>
+      <path class="edge" d="M36 150H147" marker-end="url(#a2)"/><text class="t-edge" x="80" y="143" text-anchor="middle">manual policy</text>
       <path class="edge" d="M30 144V40H147" marker-end="url(#a2)"/><text class="t-edge" x="90" y="33" text-anchor="middle">dry run</text>
       <path class="edge" d="M30 95H435V129" marker-end="url(#a2)"/><text class="t-edge" x="320" y="88" text-anchor="middle">auto policy</text>
       <path class="edge" d="M260 150H377" marker-end="url(#a2)"/><text class="t-edge" x="320" y="143" text-anchor="middle">approve</text>
@@ -326,16 +326,19 @@ tr:last-child td { border-bottom: 0; }
       <path class="edge" d="M490 150H577" marker-end="url(#a2)"/><text class="t-edge" x="535" y="143" text-anchor="middle">executor</text>
       <path class="edge" d="M690 144L768 98" marker-end="url(#a2)"/><text class="t-edge" x="722" y="110" text-anchor="end">script ok</text>
       <path class="edge" d="M690 156L768 202" marker-end="url(#a2)"/><text class="t-edge" x="738" y="166">error</text>
-      <path class="edge" d="M825 228V300H530V160H493" marker-end="url(#a2)"/><text class="t-edge" x="680" y="293" text-anchor="middle">retry (approver)</text>
+      <path class="edge" d="M825 228V315H530V160H493" marker-end="url(#a2)"/><text class="t-edge" x="680" y="331" text-anchor="middle">retry (approver)</text>
+      <path class="edge" d="M260 34H510V262H493" marker-end="url(#a2)"/><text class="t-edge" x="518" y="118">replanned</text>
+      <path class="edge" d="M150 50H132V258H147" marker-end="url(#a2)"/><text class="t-edge" x="126" y="215" text-anchor="end">link: new account</text>
+      <path class="edge" d="M795 228V290H460V281" marker-end="url(#a2)"/><text class="t-edge" x="660" y="306" text-anchor="middle">failed undo replaced</text>
     </svg>
     </div>
-    <figcaption>Grey states are final. A service restart that finds a change stuck in <code>applying</code> marks it failed with "interrupted, verify in AD". Too many deletes in one run forces all of that run's deletes to pending, whatever the policy says.</figcaption>
+    <figcaption>Grey states are final. A simulated change (dry run) is never applied: the next run replaces it, or it is rejected when someone picks <em>None of these: create a new account</em> on a link; a failed undo is superseded when a new undo of the same change is requested. A service restart that finds a change stuck in <code>applying</code> marks it failed with "interrupted by service stop - verify the account in AD, then retry". Too many deletes in one run forces all of that run's deletes to pending (simulated in dry run), whatever the policy says.</figcaption>
   </figure>
 </section>
 
 <section>
   <h2>How people sign in</h2>
-  <p>Every page and API call needs a session. A <strong>local account</strong> signs in with a password at <code>POST /api/auth/login</code> (bcrypt, lockout after 5 failures). <strong>Entra ID sign-in</strong> is optional and follows the steps below. Either way the result is the same server-side session cookie.</p>
+  <p>Every API call needs a session except sign-in itself (<code>login</code>, <code>providers</code>, the Entra ID start and callback); the browser app's own files and the branding files are public too. A <strong>local account</strong> signs in with a password at <code>POST /api/auth/login</code> (bcrypt, lockout after 5 failures). <strong>Entra ID sign-in</strong> is optional and follows the steps below. Either way the result is the same server-side session cookie.</p>
   <figure>
     <div class="frame">
     <svg viewBox="0 0 900 470" role="img" aria-label="Entra ID sign-in sequence: the browser starts at IDLifecycle, is redirected to Entra ID for sign-in and MFA, returns with a code, IDLifecycle exchanges the code for an ID token, finds or creates the user from the token's tenant and object ID, and sets a session cookie.">
@@ -387,7 +390,7 @@ tr:last-child td { border-bottom: 0; }
 
 <section>
   <h2>Install, upgrade and remove</h2>
-  <p>The PowerShell scripts in <code>scripts\</code> split into two groups. Six run at the service's request against AD. The rest set the machine up, and they call the exe's own <code>init</code>, <code>lockdown</code> and <code>check</code> commands so the rules live in one place.</p>
+  <p>The PowerShell scripts in <code>scripts\</code> split into two groups. Fifteen run at the service's request: eleven against AD and four against Entra ID, Microsoft 365 and Exchange Online. The rest set the machine up, and they call the exe's own <code>init</code>, <code>lockdown</code> and <code>check</code> commands so the rules live in one place.</p>
   <ol class="steps">
     <li><h3>Build a release</h3><p>Copies the exe, the scripts and the Setup.cmd launcher into a protected folder and writes a SHA-256 manifest of every file.</p><span class="where">New-IDLifecycleRelease.ps1 · Setup.cmd</span></li>
     <li><h3>Open the setup window (optional)</h3><p>Double-clicking Setup.cmd opens a WPF wizard. It asks for admin rights, checks each page, and runs the installer or uninstaller in a child pwsh, following its log live. Secrets reach the child only through its environment.</p><span class="where">Start-IDLifecycleSetup.ps1 → Install-/Uninstall-IDLifecycle.ps1</span></li>
@@ -420,49 +423,52 @@ tr:last-child td { border-bottom: 0; }
 
 <script>
 const P = {
-  cmd:      { label: 'cmd/idlifecycled', layer: 0, x: 450, w: 170, files: 'main.go, check.go, service_windows.go',
-              text: 'The executable. Commands: run (console), service (Windows SCM), init, lockdown, check, user list/add/passwd, backup, restore, version.' },
+  cmd:      { label: 'cmd/idlifecycled', layer: 0, x: 450, w: 170, files: 'main.go, check.go, configcmd.go, service_windows.go, service_other.go',
+              text: 'The executable. Commands: run (console), service (Windows SCM), init, lockdown, check, user list/add/passwd, backup, restore, config get/set, version. run and service load config.json and hand it to app.' },
   app:      { label: 'app', layer: 1, x: 450, files: 'app.go',
-              text: 'Wiring. Loads config, opens and migrates the store, checks the data folder ACL, builds the cipher, PowerShell client, engine, scheduler and HTTP server, then runs them, plus the scheduled-backup check every 15 minutes.' },
+              text: 'Wiring. Takes the loaded config, checks the data folder ACL, opens and migrates the store (keying the audit chain), builds the cipher, the PowerShell and cloud clients, engine, scheduler and HTTP server, then runs them, plus the scheduled-backup check every 15 minutes.' },
   api:      { label: 'api', layer: 2, x: 330, files: 'server.go, auth.go, oidc.go, oidc_settings.go, mapper.go, handlers.go, backups.go, placement.go, identity.go, undo.go, retention.go, history.go, audit_detail.go',
-              text: 'HTTP JSON API. Local accounts with bcrypt, plus optional Entra ID sign-in (OIDC with PKCE, accounts created on first sign-in with roles from app roles). Sessions, CSRF header, lockout, viewer/approver/admin roles. CRUD for sources, mappings, roles, settings and users; approvals (with Change OU), runs, history search with CSV export, audit verify, test email; field mapper, OU list, placement values and backup endpoints; Set username, name checks, link choices, the matching report and the Add person (manual entry) endpoints. AD and Entra ID group search, the Microsoft 365 connection test (cloud.go) and the impact preview. Undo preview, request and approval with typed confirmation (undo.go); one person's history timeline (history.go); before/after detail with secrets masked for every console change (audit_detail.go).' },
+              text: 'HTTP JSON API. Local accounts with bcrypt, plus optional Entra ID sign-in (OIDC with PKCE, accounts created on first sign-in with roles from app roles). Sessions, CSRF header, lockout, viewer/approver/admin roles. CRUD for sources, mappings, roles, settings and users; approvals (with Change OU), runs, history search with CSV export, audit verify, test email; field mapper, OU list, placement values and backup endpoints; Set username, name checks, link choices, the matching report and the Add person (manual entry) endpoints. AD and Entra ID group search, the Microsoft 365 connection test (cloud.go) and the impact preview. Undo preview, request and approval with typed confirmation (undo.go); one person’s history timeline (history.go); before/after detail with secrets masked for every console change (audit_detail.go).' },
   scheduler:{ label: 'scheduler', layer: 2, x: 570, files: 'scheduler.go',
               text: 'Works out the next run time from the schedule settings (interval, daily, cron, time zone) and starts an engine run. Reloads when settings change.' },
   engine:   { label: 'engine', layer: 3, x: 450, files: 'engine.go, ingest.go, plan.go, planall.go, conditions.go, cloud.go, preview_impact.go, naming.go, correlate.go, identity_pass.go, setname.go, placement.go, setou.go, roles.go, template.go, fields.go, attrclass.go, executor.go, undo.go, undo_items.go, undo_run.go, holds.go, manual.go, retention.go, retention_api.go, history.go, audit.go, notify.go, preview.go',
-              text: 'The core. Fetches sources, updates identities, snapshots AD, plans changes from mappings and role rules, applies approval policy and delete limits, executes approved changes in chunks of 50, writes the audit chain and raises notification events. OU placement picks the OU by department (with a person’s choice, role rules and an unmapped hold), templates add regex helpers and an initial-password template, naming checks names in AD with a conflict mode (ask a person, number, random, template), and correlation links people to existing accounts (first rollout, contractor to employee, rehire) and writes the matching report. Role conditions cover comparisons, dates, nested ALL/ANY groups and templates; lifecycle groups add and remove groups by account state; cloud.go plans one Cloud groups change per person for Entra ID, Microsoft 365 and Exchange Online groups, matching each AD account to its synced Entra user; the impact preview plans everyone with the saved and an unsaved configuration on one AD snapshot and lists the differences without writing anything. For the field mapper, it also works out which source fields each template reads and which AD attributes can be mapped. Undo (undo.go) builds the inverse of one applied change from what the scripts recorded before acting, checks it with a dry run and applies it with a drift check; Undo works on a whole change, single items of it, or several changes of a run as a batch (undo_items.go, undo_run.go); holds.go keeps the planner from redoing what was undone; manual.go lets people set items or a whole person to Manual and records what IDLifecycle would have done; retention.go picks each leaver's retention policy (assigned, first matching rule, or Default), which sets the disabled OU, extra kept groups and when the account is deleted; history.go writes what happened to each person (first seen, HR record changes, inactive, state changes, account gone from AD).' },
-  ad:       { label: 'ad', layer: 4, x: 180, files: 'types.go, powershell.go, schema.go, ous.go, names.go, groups.go, fake.go, fake_undo.go; internal/cloud: cloud.go, fake.go',
-              text: 'The Client interface for AD. PowerShellClient runs the scripts with JSON on stdin and stdout; FakeClient is the in-memory version the engine tests use. schema.go reads the user-class schema through Get-IDLSchema.ps1 and holds the built-in attribute list; ous.go lists OUs for the picker through Get-IDLOUs.ps1; names.go checks names (Test-IDLNames.ps1) and links accounts (Set-IDLLink.ps1). The sibling package internal/cloud does the same for Entra ID, Microsoft 365 and Exchange Online groups through the cloud scripts (connection test, group search, snapshot, membership changes).' },
-  sources:  { label: 'sources', layer: 4, x: 360, files: 'sources.go, csv.go, rest.go, httpclient.go, flatten.go, sql.go, sql_odbc_windows.go, manual.go, termination.go',
+              text: 'The core. Fetches sources, updates identities, snapshots AD, plans changes from mappings and role rules, applies approval policy and delete limits, executes approved changes in chunks of 50, writes the audit chain and raises notification events. OU placement picks the OU by department (with a person’s choice, role rules and an unmapped hold), templates add regex helpers and an initial-password template, naming checks names in AD with a conflict mode (ask a person, number, random, template), and correlation links people to existing accounts (first rollout, contractor to employee, rehire) and writes the matching report. Role conditions cover comparisons, dates, nested ALL/ANY groups and templates; lifecycle groups add and remove groups by account state; cloud.go plans one Cloud groups change per person for Entra ID, Microsoft 365 and Exchange Online groups, matching each AD account to its synced Entra user; the impact preview plans everyone with the saved and an unsaved configuration on one AD snapshot and lists the differences without writing anything. For the field mapper, it also works out which source fields each template reads and which AD attributes can be mapped. Undo (undo.go) builds the inverse of one applied change from what the scripts recorded before acting, checks it with a dry run and applies it with a drift check; Undo works on a whole change, single items of it, or several changes of a run as a batch (undo_items.go, undo_run.go); holds.go keeps the planner from redoing what was undone; manual.go lets people set items or a whole person to Manual and records what IDLifecycle would have done; retention.go picks each leaver’s retention policy (assigned, first matching rule, or Default), which sets the disabled OU, extra kept groups and when the account is deleted; history.go writes what happened to each person (first seen, HR record changes, inactive, state changes, account gone from AD).' },
+  cloud:    { label: 'cloud', layer: 4, x: 105, files: 'cloud.go, fake.go',
+              text: 'The Client interface for Entra ID, Microsoft 365 and Exchange Online groups: connection test, group search and lookup, snapshot and membership changes through the cloud scripts. Its PowerShellClient reuses the ad package’s script runner; Fake is the in-memory version the tests use. ConnectionFrom builds the connection from the settings and decrypts the client secret.' },
+  ad:       { label: 'ad', layer: 5, x: 105, files: 'types.go, powershell.go, schema.go, ous.go, names.go, groups.go, fake.go, fake_undo.go',
+              text: 'The Client interface for AD. PowerShellClient runs the scripts with JSON on stdin and stdout; FakeClient is the in-memory version the engine tests use. schema.go reads the user-class schema through Get-IDLSchema.ps1 and holds the built-in attribute list; ous.go lists OUs for the picker through Get-IDLOUs.ps1; groups.go searches groups (Search-IDLGroups.ps1); names.go checks names (Test-IDLNames.ps1) and links accounts (Set-IDLLink.ps1).' },
+  sources:  { label: 'sources', layer: 4, x: 270, files: 'sources.go, csv.go, rest.go, httpclient.go, flatten.go, sql.go, sql_odbc_windows.go, manual.go, termination.go',
               text: 'The Source interface and registry, plus the CSV, SQL, manual-entry and generic HR system API (REST/JSON: API key, Basic, bearer or OAuth2; page, offset, cursor or next-link paging) sources; example_connector_test.go shows how to add a dedicated one. SQL covers SQL Server, Postgres, MySQL, SQLite, Db2 and generic ODBC, with query validation and a read-only transaction. The manual source serves people typed into the console (Add person) with a configurable form and end dates. termination.go reads a leaving date from any source (formats, days after, time zone).' },
-  store:    { label: 'store', layer: 4, x: 540, files: 'store.go, migrate.go, entities.go, activity.go, people.go, backup.go, query.go, undo.go, retention.go, history.go, odbc_windows.go',
-              text: 'All database access through database/sql, with a dialect layer for SQLite, Postgres, SQL Server, MySQL and Db2. Schema migrations (2: local or Entra ID sign-in; 3: an OU chosen per person; 4: merged records, link decisions, chosen names and manual people), every query, audit log append and search (query syntax parser), table export and import for backups. Migration 5 holds applied state and holds for undo (undo.go); migration 6 indexes the audit log by entity for one object's or person's history (history.go).' },
+  store:    { label: 'store', layer: 4, x: 435, files: 'store.go, migrate.go, entities.go, activity.go, people.go, backup.go, query.go, undo.go, retention.go, history.go, odbc_windows.go',
+              text: 'All database access through database/sql, with a dialect layer for SQLite, Postgres, SQL Server, MySQL and Db2. Schema migrations (2: local or Entra ID sign-in; 3: an OU chosen per person; 4: merged records, link decisions, chosen names and manual people), every query, the HMAC-keyed audit log append, verify and search (query syntax parser), table export and import for backups. Migration 5 holds applied state and holds for undo (undo.go); migration 6 indexes the audit log by entity for one object’s or person’s history (history.go); migration 7 records per-item undo and what a Manual pin stopped; migration 8 adds retention policies and each person’s resolved policy (retention.go).' },
   backup:   { label: 'backup', layer: 3, x: 680, files: 'backup.go, files.go, run.go',
               text: 'Backups (.idlbak): every table as JSON lines, config.json and the master key in a tar, encrypted with a passphrase (scrypt, chunked AES-256-GCM bound to the header). Restores into any database driver in one transaction, puts the key in place, and runs the scheduled backups with pruning.' },
-  notify:   { label: 'notify', layer: 4, x: 720, files: 'notify.go, smtp.go, oauth.go, config.go',
+  notify:   { label: 'notify', layer: 4, x: 600, files: 'notify.go, smtp.go, oauth.go, config.go',
               text: 'Email. Generic SMTP (STARTTLS, TLS, none), M365 SMTP with OAuth2 XOAUTH2, and M365 Graph sendMail.' },
-  model:    { label: 'model', layer: 5, x: 75, files: 'model.go, settings.go',
-              text: 'Plain shared types: Settings (including sign-in, naming conflicts and correlation), User, Source, Identity, ManualPerson, link candidates, Mapping, RoleRule, Change, Run, Notification. Settings validation lives here too.' },
-  config:   { label: 'config', layer: 5, x: 225, files: 'config.go, pathpolicy.go',
+  model:    { label: 'model', layer: 6, x: 75, files: 'model.go, settings.go, cloud.go, retention.go, undo.go',
+              text: 'Plain shared types: Settings (including sign-in, naming conflicts and correlation), User, Source, Identity, ManualPerson, link candidates, Mapping, RoleRule, Change, Run, Notification; cloud settings (cloud.go), retention policies (retention.go), and undo state, payloads and holds (undo.go). Settings validation lives here too.' },
+  config:   { label: 'config', layer: 6, x: 225, files: 'config.go, pathpolicy.go',
               text: 'Loads and validates config.json: listen address, TLS, database driver and DSN, PowerShell paths, data folder.' },
-  connstr:  { label: 'connstr', layer: 5, x: 375, files: 'connstr.go, connect.go',
+  connstr:  { label: 'connstr', layer: 6, x: 375, files: 'connstr.go, connect.go',
               text: 'Connection-string helpers: scrubbing passwords out of errors, ODBC value parsing, Db2 defaults, and a connect with a time limit.' },
-  secrets:  { label: 'secrets', layer: 5, x: 525, files: 'secrets.go, secrets_windows.go',
-              text: 'AES-GCM encryption for stored secrets (source DSNs, API keys, mail passwords). The key lives in secret.key, wrapped with DPAPI on Windows.' },
-  datadir:  { label: 'datadir', layer: 5, x: 675, files: 'datadir.go, datadir_windows.go',
+  secrets:  { label: 'secrets', layer: 6, x: 525, files: 'secrets.go, secrets_windows.go',
+              text: 'AES-GCM encryption for stored secrets (source DSNs and API credentials, mail, Entra ID sign-in and Microsoft 365 connection secrets, the backup passphrase), and the purpose-bound key that makes the audit chain an HMAC. The master key lives in secret.key, wrapped with DPAPI on Windows, or comes from IDL_MASTER_KEY.' },
+  datadir:  { label: 'datadir', layer: 6, x: 675, files: 'datadir.go, datadir_windows.go',
               text: 'Checks and locks down the data folder ACL and owner; checks that the program and scripts folders cannot be changed by non-admins.' },
-  web:      { label: 'web', layer: 5, x: 825, files: 'web.go, branding.go, static/ (index.html, app.js, api.js, brand.js, branding/, undo.js, views/* incl. retention.js and leavers.js)',
-              text: 'Embeds the browser app into the exe. branding.go serves the product name, logo and favicon from a trusted override folder (%ProgramData%\\IDLifecycle-Branding) or the built-in defaults; brand.js applies them. app.js is the shell and hash router, api.js wraps fetch with the CSRF token, views/ has one file per page (group-picker.js is the live AD and Entra ID / Microsoft 365 group search; impact.js is Preview changes; lifecycle.js is Lifecycle groups; login.js offers Sign in with Microsoft when it is enabled; mapper.js is the field mapper; placement.js is OU placement; audit.js is the History search; manual.js is Add person; matching.js is Matching; undo.js holds the undo request and approval dialogs; identities.js has Overview, History and Changes tabs).' },
+  web:      { label: 'web', layer: 4, x: 765, files: 'web.go, branding.go, static/ (index.html, app.js, api.js, brand.js, theme.js, theme-boot.js, appearance.js, icons.js, branding/, group-picker.js, undo.js, views/* incl. retention.js and leavers.js)',
+              text: 'Embeds the browser app into the exe. branding.go serves the product name, logo and favicon from a trusted override folder (%ProgramData%\\IDLifecycle-Branding) or the built-in defaults; brand.js applies them. branding.go uses datadir to check that only administrators can change that folder. theme.js holds the light, dark and system mode and the colour palettes, saved in the browser (theme-boot.js sets them before the first paint, appearance.js is the panel). app.js is the shell and hash router, api.js wraps fetch with the CSRF token, group-picker.js is the live AD and Entra ID / Microsoft 365 group search, undo.js holds the undo request and approval dialogs, and views/ has one file per page (impact.js is Preview changes; lifecycle.js is Lifecycle groups; login.js offers Sign in with Microsoft when it is enabled; mapper.js is the field mapper; placement.js is OU placement; audit.js is the History search; manual.js is Add person; matching.js is Matching; identities.js has Overview, History and Changes tabs).' },
 };
 const E = {
-  cmd: ['ad','api','app','backup','config','datadir','model','secrets','store'],
-  app: ['ad','api','backup','config','datadir','engine','notify','scheduler','secrets','sources','store','web'],
-  api: ['ad','backup','config','engine','model','notify','secrets','sources','store'],
+  cmd: ['ad','api','app','backup','cloud','config','datadir','model','secrets','store'],
+  app: ['ad','api','backup','cloud','config','datadir','engine','notify','scheduler','secrets','sources','store','web'],
+  api: ['ad','backup','cloud','config','engine','model','notify','secrets','sources','store'],
   backup: ['config','model','secrets','store'],
   scheduler: ['engine','model','store'],
-  engine: ['ad','model','secrets','sources','store'],
-  ad: ['model'], sources: ['connstr','model','secrets'], store: ['connstr','model'], notify: ['model','secrets'],
+  engine: ['ad','cloud','model','secrets','sources','store'],
+  cloud: ['ad','model','secrets'],
+  ad: ['model'], sources: ['connstr','model','secrets'], store: ['connstr','model'], notify: ['model','secrets'], web: ['datadir'],
 };
-const LAYERS = ['entry', 'wiring', 'interfaces', 'core', 'adapters', 'leaves'];
+const LAYERS = ['entry', 'wiring', 'interfaces', 'core', 'adapters', 'powershell', 'leaves'];
 const NS = 'http://www.w3.org/2000/svg', H = 38, Y0 = 18, DY = 70;
 const el = (n, a) => { const e = document.createElementNS(NS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
 const ny = id => Y0 + P[id].layer * DY;

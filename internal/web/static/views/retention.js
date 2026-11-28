@@ -37,6 +37,11 @@ function daysCell(days) {
     : h('span', { 'data-test': 'retention-days' }, `${n} day${n === 1 ? '' : 's'}`);
 }
 
+/** A DN that may only break after a comma, so a narrow table cell keeps each OU=... part whole. */
+function dnText(dn) {
+  return String(dn).split(',').flatMap((part, i) => (i > 0 ? [',', h('wbr'), part] : [part]));
+}
+
 function appliesWhen(p) {
   const conds = Array.isArray(p.conditions) ? p.conditions : [];
   if (conds.length === 0) {
@@ -93,7 +98,7 @@ export async function render(root, ctx) {
         label: 'Priority',
         render: (p) => (p.builtin
           ? h('span', { class: 'muted' }, 'last')
-          : h('span', null, String(p.priority),
+          : h('span', { class: 'retention-priority' }, String(p.priority),
             isAdmin ? h('span', { class: 'retention-order' },
               mutBtn('↑', { class: 'btn-sm', title: `Move ${p.name} up`, 'aria-label': `Move ${p.name} up`, disabled: saved.indexOf(p) === 0, onclick: (e) => move(p, -1, e.currentTarget) }),
               mutBtn('↓', { class: 'btn-sm', title: `Move ${p.name} down`, 'aria-label': `Move ${p.name} down`, disabled: saved.indexOf(p) === saved.length - 1, onclick: (e) => move(p, 1, e.currentTarget) })) : null)),
@@ -101,7 +106,7 @@ export async function render(root, ctx) {
       { label: 'Name', render: (p) => h('div', null, h('strong', null, p.name), p.description ? h('div', { class: 'muted small' }, p.description) : null) },
       { label: 'Applies to', render: (p) => (p.builtin ? h('span', { class: 'muted small' }, 'everyone else') : appliesWhen(p)) },
       { label: 'Delete after', render: (p) => daysCell(p.delete_after_days) },
-      { label: 'Disabled OU', render: (p) => (p.disabled_ou ? h('code', { class: 'small wrap' }, p.disabled_ou) : h('span', { class: 'muted small' }, p.builtin ? 'not moved' : 'the default')) },
+      { label: 'Disabled OU', render: (p) => (p.disabled_ou ? h('code', { class: 'small' }, dnText(p.disabled_ou)) : h('span', { class: 'muted small' }, p.builtin ? 'not moved' : 'the default')) },
       {
         label: 'Also kept',
         render: (p) => (Array.isArray(p.extra_keep_groups) && p.extra_keep_groups.length
@@ -170,6 +175,7 @@ export async function render(root, ctx) {
       'data-test': 'retention-never',
       onchange: (e) => { model.never = e.target.checked; daysIn.disabled = model.never; },
     });
+    never.classList.add('retention-check');
     const ouIn = inputText(model, 'disabled_ou', { placeholder: 'OU=Disabled,DC=corp,DC=example,DC=com', 'data-test': 'retention-ou' });
     const pick = h('button', {
       type: 'button',
@@ -197,7 +203,7 @@ export async function render(root, ctx) {
         h('p', null, 'Applies to everyone no other policy matches or is assigned to. Stored in Settings (Engine: delete after days; Active Directory: disabled OU).'),
         field('Delete after (days)', f.daysIn, { help: 'Counted from the day the account was disabled.' }),
         f.never,
-        field('Disabled OU', h('div', { class: 'row-gap' }, f.ouIn, f.pick), { help: 'Disabled accounts are moved here. Empty = they stay where they are.' }),
+        field('Disabled OU', h('div', { class: 'row-gap retention-ou' }, f.ouIn, f.pick), { help: 'Disabled accounts are moved here. Empty = they stay where they are.' }),
       ],
       submitLabel: 'Save default',
       onSubmit: async () => {
@@ -247,6 +253,8 @@ export async function render(root, ctx) {
     const f = retentionFields(model);
     const builder = conditionBuilder(conditions);
     const tester = policyTester(body);
+    const alwaysManual = inputCheck(model, 'always_manual', 'Deletes under this policy always wait for a person (even when deletes are approved automatically)', { 'data-test': 'retention-approval' });
+    alwaysManual.classList.add('retention-check');
 
     const content = h('div', { class: 'editor-cols' },
       h('div', { class: 'editor-main' },
@@ -266,10 +274,10 @@ export async function render(root, ctx) {
           h('legend', null, 'Retention'),
           field('Delete after (days)', f.daysIn, { help: 'Counted from the day the account was disabled.' }),
           f.never,
-          inputCheck(model, 'always_manual', 'Deletes under this policy always wait for a person (even when deletes are approved automatically)', { 'data-test': 'retention-approval' })),
+          alwaysManual),
         h('fieldset', { class: 'group' },
           h('legend', null, 'On disable'),
-          field('Disabled OU (optional)', h('div', { class: 'row-gap' }, f.ouIn, f.pick), { help: 'Overrides the default disabled OU for people under this policy. Empty = the default.' }),
+          field('Disabled OU (optional)', h('div', { class: 'row-gap retention-ou' }, f.ouIn, f.pick), { help: 'Overrides the default disabled OU for people under this policy. Empty = the default.' }),
           groupPicker({ model, key: 'extra_keep_groups', label: 'Also keep these groups', dataTest: 'retention-keep', help: 'Kept on disable in addition to the groups kept under Lifecycle groups (for example a mailbox retention group).' }))),
       h('div', { class: 'editor-side' }, tester.el));
 

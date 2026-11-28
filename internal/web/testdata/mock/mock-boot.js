@@ -6,6 +6,12 @@ import { db } from './mock-api.js';
 import { login } from '../api.js';
 
 const params = new URLSearchParams(location.search);
+// mock.html?theme=dark&palette=teal -> opens with that look (handy for screenshots)
+for (const [param, key] of [['theme', 'idl.theme'], ['palette', 'idl.palette']]) {
+  if (params.get(param)) {
+    localStorage.setItem(key, params.get(param));
+  }
+}
 if (params.get('live') === '1') {
   db.settings.engine.dry_run = false;
 }

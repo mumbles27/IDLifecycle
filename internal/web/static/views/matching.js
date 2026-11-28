@@ -71,7 +71,7 @@ export async function render(root, ctx) {
       c.report_uncorrelated = true;
     }
     const view = { ignore: listToLines(c.ignore_accounts) };
-    const rulesEl = h('div', { class: 'stack', 'data-test': 'm-rules' });
+    const rulesEl = h('div', { class: 'stack match-rules', 'data-test': 'm-rules' });
     const drawRules = () => {
       replaceContent(rulesEl, c.rules.map((r, i) => h('div', { class: 'rule-row', 'data-test': 'm-rule' },
         field('Source field', inputText(r, 'field', { required: true, list: 'm-src-fields', 'data-test': 'm-rule-field' })),
@@ -118,7 +118,7 @@ export async function render(root, ctx) {
         h('p', { class: 'help' }, 'Full matches follow the "Link" approval policy (Settings); partial matches and choices between several accounts always wait for a person.')),
       card('Rules',
         h('p', { class: 'help' }, 'Each rule compares a source field with an AD attribute. A rule only counts when both values are filled in. An account is a candidate when every required rule matches; it is a full match when every rule matches.'),
-        h('ul', { class: 'help' }, COMPARE_OPTIONS.map((o) => h('li', null, o.label))),
+        h('ul', { class: 'help compare-list' }, COMPARE_OPTIONS.map((o) => h('li', null, o.label))),
         rulesEl,
         isAdmin ? h('div', { class: 'row-gap' },
           h('button', { type: 'button', class: 'btn', 'data-test': 'm-rule-add', onclick: () => { c.rules.push({ field: '', ad_attr: '', compare: 'ci', required: false }); drawRules(); } }, 'Add rule'),
