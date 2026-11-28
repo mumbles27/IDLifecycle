@@ -824,6 +824,10 @@ table.data .num {
   width: 2rem;
 }
 
+.col-time {
+  white-space: nowrap;
+}
+
 .col-actions {
   white-space: nowrap;
 }
@@ -2657,7 +2661,7 @@ table.data tr.impact-row-changed td:first-child { box-shadow: inset 3px 0 0 var(
 }
 
 /* Sources and Users: action buttons stay on one line; a narrow screen scrolls the table inside its frame */
-:is([data-view="sources"], [data-view="users"]) .row-actions {
+[data-view="sources"] .row-actions {
   flex-wrap: nowrap;
 }
 
