@@ -597,22 +597,48 @@ export async function render(root, ctx) {
       cell.append(
         h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-test': 'reject', onclick: (e) => decide(change, 'reject', e.currentTarget) }, change.type === 'link' ? 'Not this person…' : 'Reject…'));
     }
-    else if (change.status === 'failed') {
-      cell.append(h('button', { type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'retry', onclick: (e) => decide(change, 'retry', e.currentTarget) }, 'Retry'));
-    }
-    else if (change.status === 'applied' && isAdmin && undoOn && offersUndo(change)) {
+    else if (change.status === 'failed' && change.type === 'undo') {
+      // Retrying an undo needs what approving it needed: the dialog with a fresh dry run and the typed confirmation.
       cell.append(h('button', {
-        type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-id': change.id, 'data-test': 'undo',
-        title: 'Roll this change back (shows exactly what would happen first)',
+        type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-id': change.id, 'data-test': 'retry-undo',
         onclick: (e) => act(e.currentTarget, async () => {
-          if (await requestUndo(change)) {
+          if (await approveUndo(change, { me: (ctx.user && ctx.user.username) || '', secondPerson: !!(undoCfg && undoCfg.second_person), retry: true })) {
             await load();
             ctx.refreshStatus();
           }
         }),
-      }, 'Undo…'));
+      }, 'Retry undo…'));
+    }
+    else if (change.status === 'failed') {
+      // Once an undo took over the part a failed change wrote, the change is neither retried nor rejected.
+      const undoing = change.undone_by || change.undo_pending || undoneItemCount(change) > 0
+        || Object.keys(change.undo_pending_items || {}).length > 0;
+      if (!undoing) {
+        cell.append(h('button', { type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-test': 'retry', onclick: (e) => decide(change, 'retry', e.currentTarget) }, 'Retry'));
+      }
+      if (!undoing && !change.applied_state) {
+        cell.append(h('button', { type: 'button', class: 'btn btn-sm btn-danger', 'data-mutating': '', 'data-test': 'reject', onclick: (e) => decide(change, 'reject', e.currentTarget) }, 'Reject…'));
+      }
+      if (change.applied_state && isAdmin && undoOn && offersUndo(change)) {
+        cell.append(undoButton(change, 'Roll back the part this change wrote before it failed (shows exactly what would happen first)'));
+      }
+    }
+    else if (change.status === 'applied' && isAdmin && undoOn && offersUndo(change)) {
+      cell.append(undoButton(change, 'Roll this change back (shows exactly what would happen first)'));
     }
     return cell;
+  }
+
+  function undoButton(change, title) {
+    return h('button', {
+      type: 'button', class: 'btn btn-sm', 'data-mutating': '', 'data-id': change.id, 'data-test': 'undo', title,
+      onclick: (e) => act(e.currentTarget, async () => {
+        if (await requestUndo(change)) {
+          await load();
+          ctx.refreshStatus();
+        }
+      }),
+    }, 'Undo…');
   }
 
   async function load() {
